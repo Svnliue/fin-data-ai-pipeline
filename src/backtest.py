@@ -1,9 +1,8 @@
-from signal_engine import generate_signal, evaluate_held_position
-from datetime import date, timedelta
 import math
+from datetime import date, timedelta
+
 import polars as pl
-from indicators import add_technical_indicators, compute_tech_score
-from signal_engine import load_prices_df
+
 from config import (
     get_active_asset_map,
     ASSET_PROFILES,
@@ -16,143 +15,127 @@ from config import (
     COMMISSION_RATE,
     SLIPPAGE_RATE,
 )
+from indicators import add_technical_indicators
+from signal_engine import load_prices_df, generate_signal, evaluate_held_position
+
+# Bu backtest CANLI karar motorunu (generate_signal / evaluate_held_position) dogrudan cagirir.
+# Canli motorla ayni olmayan tek yerler: FinBERT haber skoru (0 kabul edilir), bilanco korumasi ve
+# devre kesiciler (geçmis haber/bilanco verisi yok) ile gercek emir yurutme varsayimlari:
+#   - Karar bar KAPANISINDA verilir, islem ERTESI BAR ACILISINDA slippage + komisyonla yapilir.
+#   - Acik pozisyonda onceki kapanista kalici hale gelen trailing stop gun ici (gap dahil) izlenir.
+
+ENTRY_DECISIONS = ("AL", "GÜÇLÜ AL")
+PARTIAL_FRACTION = 0.5
 
 
-
-def _unified_entry_decision(row: dict, asset_type: str, is_macro_bull: bool, available_cash: float, effective_capital: float):
-    res = generate_signal(
-        row,
-        asset_type,
-        is_macro_bull,
-        0.0,
-        0.0,
-        None,
-        available_cash,
-        effective_capital,
-    )
-    if isinstance(res, tuple):
-        return res
-    return str(res), 0.0, [], {}
+def _is_full_exit(decision: str) -> bool:
+    return decision.startswith("POZİSYONU KAPAT") or decision.startswith("KÂR AL VE KAPAT")
 
 
-def _unified_hold_decision(pos: dict, row: dict, asset_type: str, is_macro_bull: bool):
-    res = evaluate_held_position(pos, row, asset_type, is_macro_bull, 0.0, 0.0, None)
-    if isinstance(res, tuple):
-        return res
-    return str(res), 0.0, [], {}
+def _is_partial_exit(decision: str) -> bool:
+    return decision.startswith("KISMİ KÂR AL")
 
-def _simulate_slice(rows: list[dict], asset_type: str) -> dict:
-    """Tek varlik icin iki donemli rejim dogrulama simulasyonu (next-open + slippage + trailing SL + TP1/TP2)."""
+
+def _bar_date(r: dict, idx: int) -> date:
+    return r.get("price_date") or (date(2025, 1, 1) + timedelta(days=idx))
+
+
+def _macro_bull(r: dict) -> bool:
+    return bool(r.get("macro_bull", r.get("qqq_bull", False)))
+
+
+def _open_position(r: dict, dt: date, atr: float, asset_type: str, cash: float, equity: float):
+    """Bekleyen girisi bugunun acilisinda slippage + komisyonla uygular. Alinamazsa (None, 0.0) doner."""
     profile = ASSET_PROFILES.get(asset_type, ASSET_PROFILES["STOCK"])
-    cash = PORTFOLIO_CAPITAL
-    pos = None
-    pending_entry = None
-    closed_pnls = []
-    equity_curve = [PORTFOLIO_CAPITAL]
+    exec_px = float(r["open"]) * (1.0 + SLIPPAGE_RATE)
+    sl = max(0.01, exec_px - (profile["sl_atr"] * atr))
+    risk_per_share = max(exec_px - sl, 0.01)
+    shares = math.floor(
+        min(
+            (equity * RISK_PER_TRADE) / risk_per_share,
+            (equity * MAX_POSITION_PCT) / exec_px,
+            cash / (exec_px * (1.0 + COMMISSION_RATE)),
+        )
+    )
+    if shares <= 0:
+        return None, 0.0
 
-    for idx, r in enumerate(rows):
-        dt = r.get("price_date") or (date(2025, 1, 1) + timedelta(days=idx))
-        open_px = float(r["open"])
-        high_px = float(r["high"])
-        low_px = float(r["low"])
-        close_px = float(r["close"])
-        sma_20 = r["sma_20"]
-        sma_200 = r["sma_200"]
-        atr = r["atr_14"]
-        macro_bull = bool(r.get("macro_bull", r.get("qqq_bull", False)))
+    fee = shares * exec_px * COMMISSION_RATE
+    pos = {
+        "shares": float(shares),
+        "entry_price": exec_px,
+        "entry_date": dt,
+        "initial_atr": atr,
+        "stop_loss": sl,
+        "tp1": exec_px + (profile["tp1_atr"] * atr),
+        "tp2": exec_px + (profile["tp2_atr"] * atr),
+        "scaled_out": False,
+        "realized_partial": 0.0,
+        "entry_fee": fee,
+        "pending": None,
+    }
+    return pos, (shares * exec_px) + fee
 
-        if sma_200 is None or atr is None or sma_20 is None:
-            continue
 
-        # 1. Bekleyen ertesi gun acilis girisini uygula
-        if pending_entry is not None and pos is None:
-            exec_px = open_px * (1.0 + SLIPPAGE_RATE)
-            e_atr = pending_entry["atr"]
-            sl = exec_px - (profile["sl_atr"] * e_atr)
-            tp1 = exec_px + (profile["tp1_atr"] * e_atr)
-            tp2 = exec_px + (profile["tp2_atr"] * e_atr)
-            risk_per_share = max(exec_px - sl, 0.01)
-            shares = min((cash * RISK_PER_TRADE) / risk_per_share, (cash * MAX_POSITION_PCT) / exec_px)
-            cost = shares * exec_px * (1.0 + COMMISSION_RATE)
-            if shares > 0 and cost <= cash:
-                cash -= cost
-                pos = {
-                    "shares": shares,
-                    "entry_px": exec_px,
-                    "entry_date": dt,
-                    "initial_atr": e_atr,
-                    "sl": sl,
-                    "tp1": tp1,
-                    "tp2": tp2,
-                    "scaled_out": False,
-                    "realized_partial": 0.0,
-                }
-            pending_entry = None
+def _close_position(pos: dict, exit_px: float) -> tuple[float, float]:
+    """Kalan adedi kapatir. Donus: (nakit_girisi, tum_islemin_toplam_pnl'i)."""
+    proceeds = pos["shares"] * exit_px * (1.0 - COMMISSION_RATE)
+    pnl = pos["realized_partial"] + (proceeds - (pos["shares"] * pos["entry_price"])) - pos["entry_fee"]
+    return proceeds, pnl
 
-        score, _ = compute_tech_score(r)
 
-        # 2. Acik pozisyonu yonet
-        if pos is not None:
-            days_held = (dt - pos["entry_date"]).days
-            max_hold = profile["max_hold_days"]
+def _advance_position(pos: dict, r: dict, dt: date, asset_type: str):
+    """
+    Bir bar boyunca acik pozisyonu yonetir.
+    Donus: (pozisyon | None, nakit_degisimi, kapanan_islem_pnl | None)
+    """
+    open_px = float(r["open"])
+    low_px = float(r["low"])
+    cash_delta = 0.0
 
-            # Trailing stop guncelle (asla dusmez)
-            trail_cand = close_px - (profile["sl_atr"] * float(atr))
-            if trail_cand > pos["sl"]:
-                pos["sl"] = trail_cand
+    # 1. Onceki kapanista verilen karari bugunun acilisinda uygula
+    pending = pos.get("pending")
+    pos["pending"] = None
+    if pending == "FULL":
+        proceeds, pnl = _close_position(pos, open_px * (1.0 - SLIPPAGE_RATE))
+        return None, proceeds, pnl
+    if pending == "PARTIAL" and not pos["scaled_out"]:
+        sell_shares = pos["shares"] * PARTIAL_FRACTION
+        exec_px = open_px * (1.0 - SLIPPAGE_RATE)
+        proceeds = sell_shares * exec_px * (1.0 - COMMISSION_RATE)
+        pos["realized_partial"] += proceeds - (sell_shares * pos["entry_price"])
+        pos["shares"] -= sell_shares
+        pos["scaled_out"] = True
+        pos["stop_loss"] = max(pos["stop_loss"], pos["entry_price"] * 1.002)
+        cash_delta += proceeds
 
-            exit_px = None
-            if open_px <= pos["sl"]:
-                exit_px = open_px * (1.0 - SLIPPAGE_RATE)
-            elif low_px <= pos["sl"]:
-                exit_px = pos["sl"] * (1.0 - SLIPPAGE_RATE)
-            elif high_px >= pos["tp2"]:
-                exit_px = pos["tp2"] * (1.0 - SLIPPAGE_RATE)
-            elif not pos["scaled_out"] and high_px >= pos["tp1"]:
-                sell_shares = pos["shares"] * 0.5
-                exec_tp1 = pos["tp1"] * (1.0 - SLIPPAGE_RATE)
-                proceeds = sell_shares * exec_tp1 * (1.0 - COMMISSION_RATE)
-                cash += proceeds
-                pos["realized_partial"] += proceeds - (sell_shares * pos["entry_px"])
-                pos["shares"] -= sell_shares
-                pos["scaled_out"] = True
-                pos["sl"] = max(pos["sl"], pos["entry_px"])
-            elif max_hold is not None and days_held >= max_hold:
-                exit_px = close_px * (1.0 - SLIPPAGE_RATE)
-            elif close_px < float(r["sma_50"]) and score <= -1.0:
-                exit_px = close_px * (1.0 - SLIPPAGE_RATE)
+    # 2. Gun ici koruyucu stop (onceki kapanista kalici hale gelen trailing stop)
+    stop = pos["stop_loss"]
+    exit_px = None
+    if open_px <= stop:
+        exit_px = open_px * (1.0 - SLIPPAGE_RATE)
+    elif low_px <= stop:
+        exit_px = stop * (1.0 - SLIPPAGE_RATE)
+    if exit_px is not None:
+        proceeds, pnl = _close_position(pos, exit_px)
+        return None, cash_delta + proceeds, pnl
 
-            if exit_px is not None:
-                proceeds = pos["shares"] * exit_px * (1.0 - COMMISSION_RATE)
-                total_trade_pnl = pos["realized_partial"] + (proceeds - (pos["shares"] * pos["entry_px"]))
-                cash += proceeds
-                closed_pnls.append(total_trade_pnl)
-                pos = None
+    # 3. Kapanista CANLI pozisyon karar motorunu calistir
+    decision, _, _, risk = evaluate_held_position(
+        r, pos, asset_type, 0.0, min_news_score=0.0, days_to_earnings=None, as_of_date=dt
+    )
+    pos["stop_loss"] = max(pos["stop_loss"], risk["stop_loss"])  # canli: GREATEST(stop_loss, yeni_stop)
+    if _is_full_exit(decision):
+        pos["pending"] = "FULL"
+    elif _is_partial_exit(decision) and not pos["scaled_out"]:
+        pos["pending"] = "PARTIAL"
+    return pos, cash_delta, None
 
-        # 3. Yeni giris sinyali kontrolu
-        if pos is None and pending_entry is None:
-            if (not profile["require_macro_bull"] or macro_bull) and (
-                not profile["require_stock_sma200"] or close_px >= float(sma_200)
-            ):
-                if score >= 3.0:
-                    pending_entry = {"atr": float(atr)}
 
-        mtm = cash + (pos["shares"] * close_px if pos is not None else 0.0)
-        equity_curve.append(mtm)
-
-    if pos is not None:
-        last_close = float(rows[-1]["close"]) * (1.0 - SLIPPAGE_RATE)
-        proceeds = pos["shares"] * last_close * (1.0 - COMMISSION_RATE)
-        total_trade_pnl = pos["realized_partial"] + (proceeds - (pos["shares"] * pos["entry_px"]))
-        cash += proceeds
-        closed_pnls.append(total_trade_pnl)
-        equity_curve[-1] = cash
-
-    total_ret = ((cash - PORTFOLIO_CAPITAL) / PORTFOLIO_CAPITAL) * 100.0
-    bh_ret = ((float(rows[-1]["close"]) - float(rows[0]["close"])) / float(rows[0]["close"])) * 100.0
+def _compute_metrics(closed_pnls: list[float], equity_curve: list[float]) -> dict:
     wins = [p for p in closed_pnls if p > 0]
     losses = [abs(p) for p in closed_pnls if p <= 0]
-    pf = (sum(wins) / sum(losses)) if losses else (99.0 if wins else 0.0)
+    profit_factor = (sum(wins) / sum(losses)) if losses else (99.0 if wins else 0.0)
     win_rate = (len(wins) / len(closed_pnls) * 100.0) if closed_pnls else 0.0
     expectancy = (sum(closed_pnls) / len(closed_pnls)) if closed_pnls else 0.0
 
@@ -161,12 +144,11 @@ def _simulate_slice(rows: list[dict], asset_type: str) -> dict:
         for i in range(1, len(equity_curve))
         if equity_curve[i - 1] > 0
     ]
+    sharpe = 0.0
     if len(rets) > 1:
         mean_r = sum(rets) / len(rets)
         std_r = math.sqrt(sum((x - mean_r) ** 2 for x in rets) / (len(rets) - 1))
         sharpe = (mean_r / std_r) * math.sqrt(252) if std_r > 0 else 0.0
-    else:
-        sharpe = 0.0
 
     peak = equity_curve[0]
     max_dd = 0.0
@@ -178,15 +160,71 @@ def _simulate_slice(rows: list[dict], asset_type: str) -> dict:
             max_dd = dd
 
     return {
-        "return_pct": round(total_ret, 2),
-        "bh_pct": round(bh_ret, 2),
         "trades": len(closed_pnls),
         "win_rate": round(win_rate, 1),
-        "profit_factor": round(pf, 2),
+        "profit_factor": round(profit_factor, 2),
         "sharpe": round(sharpe, 2),
         "expectancy_usd": round(expectancy, 2),
         "max_dd_pct": round(max_dd, 2),
     }
+
+
+def _simulate_slice(rows: list[dict], asset_type: str) -> dict:
+    """Tek varlik icin simulasyon: canli karar motoru + next-open + slippage + komisyon."""
+    cash = PORTFOLIO_CAPITAL
+    pos = None
+    pending_entry = None
+    closed_pnls: list[float] = []
+    equity_curve = [PORTFOLIO_CAPITAL]
+
+    for idx, r in enumerate(rows):
+        if r.get("atr_14") is None:
+            continue
+        dt = _bar_date(r, idx)
+
+        # 1. Bekleyen girisi bugunun acilisinda uygula
+        if pending_entry is not None and pos is None:
+            pos, cost = _open_position(r, dt, pending_entry["atr"], asset_type, cash, cash)
+            if pos is not None:
+                cash -= cost
+            pending_entry = None
+
+        # 2. Acik pozisyonu yonet
+        if pos is not None:
+            pos, cash_delta, pnl = _advance_position(pos, r, dt, asset_type)
+            cash += cash_delta
+            if pnl is not None:
+                closed_pnls.append(pnl)
+
+        # 3. Pozisyon yoksa kapanista canli giris motoruna sor
+        if pos is None and pending_entry is None:
+            decision, _, _, _ = generate_signal(
+                r, asset_type, 0.0, _macro_bull(r),
+                min_news_score=0.0,
+                days_to_earnings=None,
+                available_cash=cash,
+                open_positions_count=0,
+                effective_capital=cash,
+            )
+            if decision in ENTRY_DECISIONS:
+                pending_entry = {"atr": float(r["atr_14"])}
+
+        equity_curve.append(cash + (pos["shares"] * float(r["close"]) if pos is not None else 0.0))
+
+    if pos is not None:
+        last_px = float(rows[-1]["close"]) * (1.0 - SLIPPAGE_RATE)
+        proceeds, pnl = _close_position(pos, last_px)
+        cash += proceeds
+        closed_pnls.append(pnl)
+        equity_curve[-1] = cash
+
+    total_ret = ((cash - PORTFOLIO_CAPITAL) / PORTFOLIO_CAPITAL) * 100.0
+    bh_ret = ((float(rows[-1]["close"]) - float(rows[0]["close"])) / float(rows[0]["close"])) * 100.0
+
+    result = _compute_metrics(closed_pnls, equity_curve)
+    result["return_pct"] = round(total_ret, 2)
+    result["bh_pct"] = round(bh_ret, 2)
+    return result
 
 
 def _prepare_all_symbols(raw_df: pl.DataFrame, asset_map: dict[str, str]) -> tuple[dict[str, list[dict]], dict]:
@@ -211,153 +249,108 @@ def _prepare_all_symbols(raw_df: pl.DataFrame, asset_map: dict[str, str]) -> tup
 
 
 def run_portfolio_simulation(prepared: dict[str, list[dict]], asset_map: dict[str, str]) -> dict:
-    """Ortak kasali coklu-sembol portfoy simulasyonu (Trailing Stop + TP1 kismi satis + Grup Limiti)."""
+    """
+    Ortak kasali coklu-sembol simulasyon. Canli run_analysis ile ayni kurallar:
+    MAX_OPEN_POSITIONS, grup limiti, alfabetik sirayla ilk gelen alir, serbest nakit dusulerek ilerler.
+    """
     date_lookup = {sym: {r["price_date"]: r for r in rows} for sym, rows in prepared.items()}
-    all_dates = sorted({r["price_date"] for rows in prepared.values() for r in rows})
+    all_dates = sorted({d for m in date_lookup.values() for d in m})
+    symbols = sorted(prepared.keys())
 
     cash = PORTFOLIO_CAPITAL
-    positions = {}
-    pending_entries = {}
-    closed_pnls = []
+    positions: dict[str, dict] = {}
+    pending_entries: dict[str, dict] = {}
+    last_close: dict[str, float] = {}
+    closed_pnls: list[float] = []
     equity_curve = [PORTFOLIO_CAPITAL]
+    max_concurrent = 0
+
+    def _equity() -> float:
+        return cash + sum(p["shares"] * last_close.get(s, p["entry_price"]) for s, p in positions.items())
 
     for dt in all_dates:
-        # 1. Ertesi gun acilis (next-open) girislerini uygula
-        for sym, meta in list(pending_entries.items()):
-            row = date_lookup.get(sym, {}).get(dt)
+        # 1. Dunku kapanista verilen giris kararlarini bugunun acilisinda uygula
+        for sym in sorted(pending_entries):
+            r = date_lookup[sym].get(dt)
             atype = asset_map.get(sym, "STOCK")
-            same_group = sum(1 for p_sym in positions if asset_map.get(p_sym, "STOCK") == atype)
+            group = sum(1 for p_sym in positions if asset_map.get(p_sym, "STOCK") == atype)
             if (
-                row
+                r is not None
                 and sym not in positions
                 and len(positions) < MAX_OPEN_POSITIONS
-                and same_group < MAX_SAME_GROUP_POSITIONS
+                and group < MAX_SAME_GROUP_POSITIONS
             ):
-                exec_px = float(row["open"]) * (1.0 + SLIPPAGE_RATE)
-                profile = meta["profile"]
-                atr = meta["atr"]
-                sl = exec_px - (profile["sl_atr"] * atr)
-                tp1 = exec_px + (profile["tp1_atr"] * atr)
-                tp2 = exec_px + (profile["tp2_atr"] * atr)
-                risk_per_share = max(exec_px - sl, 0.01)
-                shares = min((cash * RISK_PER_TRADE) / risk_per_share, (cash * MAX_POSITION_PCT) / exec_px)
-                cost = shares * exec_px * (1.0 + COMMISSION_RATE)
-                if shares > 0 and cost <= cash:
+                pos, cost = _open_position(r, dt, pending_entries[sym]["atr"], atype, cash, _equity())
+                if pos is not None:
                     cash -= cost
-                    positions[sym] = {
-                        "shares": shares,
-                        "entry_px": exec_px,
-                        "entry_date": dt,
-                        "initial_atr": atr,
-                        "sl": sl,
-                        "tp1": tp1,
-                        "tp2": tp2,
-                        "scaled_out": False,
-                        "realized_partial": 0.0,
-                        "profile": profile,
-                    }
-            pending_entries.pop(sym, None)
+                    positions[sym] = pos
+        pending_entries.clear()
+        max_concurrent = max(max_concurrent, len(positions))
 
-        # 2. Acik pozisyonlari yonet (Trailing SL + TP1 + TP2 + Trend Bozulmasi)
-        for sym in list(positions.keys()):
-            row = date_lookup.get(sym, {}).get(dt)
-            if not row:
+        # 2. Acik pozisyonlari canli motorla yonet
+        for sym in sorted(positions):
+            r = date_lookup[sym].get(dt)
+            if r is None:
                 continue
-            pos = positions[sym]
-            profile = pos["profile"]
-            open_px = float(row["open"])
-            high_px = float(row["high"])
-            low_px = float(row["low"])
-            close_px = float(row["close"])
-            sma_20 = row["sma_20"]
-            score, _ = compute_tech_score(row)
-            days_held = (dt - pos["entry_date"]).days
-            max_hold = profile["max_hold_days"]
-
-            trail_cand = close_px - (profile["sl_atr"] * float(atr))
-            if trail_cand > pos["sl"]:
-                pos["sl"] = trail_cand
-
-            exit_px = None
-            if open_px <= pos["sl"]:
-                exit_px = open_px * (1.0 - SLIPPAGE_RATE)
-            elif low_px <= pos["sl"]:
-                exit_px = pos["sl"] * (1.0 - SLIPPAGE_RATE)
-            elif high_px >= pos["tp2"]:
-                exit_px = pos["tp2"] * (1.0 - SLIPPAGE_RATE)
-            elif not pos["scaled_out"] and high_px >= pos["tp1"]:
-                sell_shares = pos["shares"] * 0.5
-                exec_tp1 = pos["tp1"] * (1.0 - SLIPPAGE_RATE)
-                proceeds = sell_shares * exec_tp1 * (1.0 - COMMISSION_RATE)
-                cash += proceeds
-                pos["realized_partial"] += proceeds - (sell_shares * pos["entry_px"])
-                pos["shares"] -= sell_shares
-                pos["scaled_out"] = True
-                pos["sl"] = max(pos["sl"], pos["entry_px"])
-            elif max_hold is not None and days_held >= max_hold:
-                exit_px = close_px * (1.0 - SLIPPAGE_RATE)
-            elif row["sma_50"] is not None and close_px < float(row["sma_50"]) and score <= -1.0:
-                exit_px = close_px * (1.0 - SLIPPAGE_RATE)
-
-            if exit_px is not None:
-                proceeds = pos["shares"] * exit_px * (1.0 - COMMISSION_RATE)
-                total_pnl = pos["realized_partial"] + (proceeds - (pos["shares"] * pos["entry_px"]))
-                cash += proceeds
-                closed_pnls.append(total_pnl)
+            new_pos, cash_delta, pnl = _advance_position(positions[sym], r, dt, asset_map.get(sym, "STOCK"))
+            cash += cash_delta
+            if pnl is not None:
+                closed_pnls.append(pnl)
+            if new_pos is None:
                 del positions[sym]
 
-        # 3. Yeni giris sinyallerini topla
-        if len(positions) + len(pending_entries) < MAX_OPEN_POSITIONS:
-            for sym, dmap in date_lookup.items():
-                if sym in positions or sym in pending_entries:
-                    continue
-                row = dmap.get(dt)
-                if not row or row["sma_200"] is None or row["atr_14"] is None:
-                    continue
-                atype = asset_map.get(sym, "STOCK")
-                profile = ASSET_PROFILES.get(atype, ASSET_PROFILES["STOCK"])
-                macro_bull = bool(row.get("macro_bull", False))
-                if profile["require_macro_bull"] and not macro_bull:
-                    continue
-                if profile["require_stock_sma200"] and float(row["close"]) < float(row["sma_200"]):
-                    continue
-                score, _ = compute_tech_score(row)
-                if score >= 3.0:
-                    pending_entries[sym] = {"atr": float(row["atr_14"]), "profile": profile}
-                    if len(positions) + len(pending_entries) >= MAX_OPEN_POSITIONS:
-                        break
+        for sym, m in date_lookup.items():
+            r = m.get(dt)
+            if r is not None:
+                last_close[sym] = float(r["close"])
 
-        mtm = cash + sum(
-            pos["shares"] * float(date_lookup[sym][dt]["close"])
-            for sym, pos in positions.items()
-            if dt in date_lookup.get(sym, {})
-        )
-        equity_curve.append(mtm)
+        # 3. Kapanista yeni giris sinyalleri (canli radar mantigi)
+        equity = _equity()
+        open_count = len(positions)
+        group_counts: dict[str, int] = {}
+        for p_sym in positions:
+            g = asset_map.get(p_sym, "STOCK")
+            group_counts[g] = group_counts.get(g, 0) + 1
+        avail = cash
 
-    final_eq = equity_curve[-1]
-    total_ret = ((final_eq - PORTFOLIO_CAPITAL) / PORTFOLIO_CAPITAL) * 100.0
-    wins = [p for p in closed_pnls if p > 0]
-    losses = [abs(p) for p in closed_pnls if p <= 0]
-    pf = (sum(wins) / sum(losses)) if losses else (99.0 if wins else 0.0)
-    win_rate = (len(wins) / len(closed_pnls) * 100.0) if closed_pnls else 0.0
+        for sym in symbols:
+            if sym in positions:
+                continue
+            r = date_lookup[sym].get(dt)
+            if r is None or r.get("atr_14") is None:
+                continue
+            atype = asset_map.get(sym, "STOCK")
+            decision, _, _, risk = generate_signal(
+                r, atype, 0.0, _macro_bull(r),
+                min_news_score=0.0,
+                days_to_earnings=None,
+                available_cash=avail,
+                open_positions_count=open_count,
+                effective_capital=equity,
+            )
+            if decision in ENTRY_DECISIONS and group_counts.get(atype, 0) < MAX_SAME_GROUP_POSITIONS:
+                pending_entries[sym] = {"atr": float(r["atr_14"])}
+                avail = max(0.0, avail - risk["position_usd"])
+                open_count += 1
+                group_counts[atype] = group_counts.get(atype, 0) + 1
 
-    peak = equity_curve[0]
-    max_dd = 0.0
-    for eq in equity_curve:
-        if eq > peak:
-            peak = eq
-        dd = ((eq - peak) / peak) * 100.0 if peak > 0 else 0.0
-        if dd < max_dd:
-            max_dd = dd
+        equity_curve.append(equity)
 
-    return {
-        "final_equity": round(final_eq, 2),
-        "total_return_pct": round(total_ret, 2),
-        "total_trades": len(closed_pnls),
-        "win_rate": round(win_rate, 1),
-        "profit_factor": round(pf, 2),
-        "max_dd_pct": round(max_dd, 2),
-    }
+    # Donem sonunda acik kalanlari son kapanista kapat
+    for sym, pos in list(positions.items()):
+        exit_px = last_close.get(sym, pos["entry_price"]) * (1.0 - SLIPPAGE_RATE)
+        proceeds, pnl = _close_position(pos, exit_px)
+        cash += proceeds
+        closed_pnls.append(pnl)
+    if len(equity_curve) > 1:
+        equity_curve[-1] = cash
+
+    result = _compute_metrics(closed_pnls, equity_curve)
+    result["final_equity"] = round(cash, 2)
+    result["total_return_pct"] = round(((cash - PORTFOLIO_CAPITAL) / PORTFOLIO_CAPITAL) * 100.0, 2)
+    result["total_trades"] = result["trades"]
+    result["max_concurrent_positions"] = max_concurrent
+    return result
 
 
 def run_backtest() -> tuple[list[dict], dict]:
@@ -388,7 +381,7 @@ def run_backtest() -> tuple[list[dict], dict]:
 def main():
     results, pf_sim = run_backtest()
     print("\n" + "=" * 112)
-    print("İKİ DÖNEMLİ REJİM DOĞRULAMA RAPORU (NEXT-OPEN + SLIPPAGE + ORTAK KARAR MOTORU | 200-BAR WARM-UP)")
+    print("İKİ DÖNEMLİ REJİM DOĞRULAMA RAPORU (CANLI KARAR MOTORU | NEXT-OPEN + SLIPPAGE | FinBERT/BİLANÇO/DEVRE KESİCİ HARİÇ)")
     print("=" * 112)
     for r in results:
         p1 = r["regime_a"]
@@ -402,10 +395,10 @@ def main():
         )
     print("=" * 112)
     print(
-        f"ORTAK KASALI PORTFÖY SİMÜLASYONU (Max {MAX_OPEN_POSITIONS} Pozisyon | Trailing SL + TP1): "
+        f"ORTAK KASALI PORTFÖY SİMÜLASYONU (Max {MAX_OPEN_POSITIONS} Pozisyon | Grup Limiti {MAX_SAME_GROUP_POSITIONS}): "
         f"Bitiş: ${pf_sim['final_equity']:,.2f} | Getiri: {pf_sim['total_return_pct']:+.2f}% | "
         f"İşlem: {pf_sim['total_trades']} | Win: %{pf_sim['win_rate']:.1f} | "
-        f"PF: {pf_sim['profit_factor']:.2f} | MaxDD: {pf_sim['max_dd_pct']:.2f}%"
+        f"PF: {pf_sim['profit_factor']:.2f} | Sharpe: {pf_sim['sharpe']:.2f} | MaxDD: {pf_sim['max_dd_pct']:.2f}%"
     )
     print("=" * 112)
 

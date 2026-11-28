@@ -2,6 +2,7 @@ import sys
 import yfinance as yf
 from db import get_db_connection
 from logger import get_logger
+from config import ASSET_PROFILES
 
 log = get_logger("watchlist_cli")
 
@@ -56,11 +57,31 @@ def list_symbols() -> None:
     print("-" * 52)
 
 
+def _get_existing_type(sym: str) -> str | None:
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT asset_type FROM watchlist WHERE symbol = %s;", (sym,))
+            row = cur.fetchone()
+    return row[0] if row else None
+
+
 def add_symbol(symbol: str, asset_type: str | None = None) -> None:
+    """
+    - Tür elle verilirse o kullanılır.
+    - Sembol zaten listedeyse ve tür verilmediyse MEVCUT TÜR KORUNUR (Yahoo tespiti ezmez).
+    - Sembol yeniyse tür Yahoo Finance'ten otomatik tespit edilir.
+    """
     sym = symbol.strip().upper()
+    existing_type = _get_existing_type(sym)
+
     if asset_type:
         resolved_type = asset_type.strip().upper()
+        if resolved_type not in ASSET_PROFILES:
+            raise ValueError(f"Geçersiz tür: {resolved_type}. Geçerli türler: {', '.join(ASSET_PROFILES)}")
         reason = "Kullanıcı manuel seçimi"
+    elif existing_type:
+        resolved_type = existing_type
+        reason = "Mevcut tür korundu"
     else:
         resolved_type, reason = detect_asset_type(sym)
 
@@ -76,7 +97,23 @@ def add_symbol(symbol: str, asset_type: str | None = None) -> None:
             )
         conn.commit()
     log.info(f"Watchlist güncellendi: {sym} -> {resolved_type} ({reason})")
-    print(f"[OTOMATİK SINIFLANDIRMA] {sym} -> {resolved_type} | Kaynak: {reason}")
+    print(f"[SINIFLANDIRMA] {sym} -> {resolved_type} | Kaynak: {reason}")
+
+
+def set_type(symbol: str, asset_type: str) -> None:
+    sym = symbol.strip().upper()
+    resolved_type = asset_type.strip().upper()
+    if resolved_type not in ASSET_PROFILES:
+        raise ValueError(f"Geçersiz tür: {resolved_type}. Geçerli türler: {', '.join(ASSET_PROFILES)}")
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("UPDATE watchlist SET asset_type = %s WHERE symbol = %s;", (resolved_type, sym))
+            updated = cur.rowcount
+        conn.commit()
+    if updated:
+        log.info(f"Watchlist türü güncellendi: {sym} -> {resolved_type}")
+    else:
+        print(f"[UYARI] {sym} izleme listesinde bulunamadı. Önce ekleyin: add {sym} {resolved_type}")
 
 
 def remove_symbol(symbol: str) -> None:
@@ -95,8 +132,12 @@ if __name__ == "__main__":
         manual_type = sys.argv[3] if len(sys.argv) >= 4 else None
         add_symbol(sys.argv[2], manual_type)
         list_symbols()
+    elif sys.argv[1] == "type" and len(sys.argv) >= 4:
+        set_type(sys.argv[2], sys.argv[3])
+        list_symbols()
     elif sys.argv[1] == "remove" and len(sys.argv) >= 3:
         remove_symbol(sys.argv[2])
         list_symbols()
     else:
-        print("Kullanım: python src/watchlist_cli.py [list | add <SEMBOL> [MANUEL_TÜR] | remove <SEMBOL>]")
+        print("Kullanım: python src/watchlist_cli.py [list | add <SEMBOL> [TÜR] | type <SEMBOL> <TÜR> | remove <SEMBOL>]")
+        print(f"Geçerli türler: {', '.join(ASSET_PROFILES)}")

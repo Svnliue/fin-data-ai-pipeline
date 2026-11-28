@@ -250,7 +250,7 @@ def get_days_to_earnings(symbol: str, asset_type: str) -> int | None:
             diff = (next_edate - today).days
             return diff if diff >= 0 else None
     except Exception as exc:
-        log.warning(f"Bilanco tarihi alinamadi ({sym}): {exc}")
+        log.warning(f"Bilanco tarihi alinamadi ({symbol}): {exc}")
         return None
     return None
 
@@ -537,10 +537,13 @@ def _update_position_trailing_state(symbol: str, stop_loss: float, tp1: float, t
 
 
 def persist_signal(symbol: str, decision: str, score: float, close: float, risk: dict, sentiment: float, bar_date=None) -> None:
-    sig_dt = bar_date or date.today()
     query = """
         INSERT INTO signal_history (symbol, signal_date, decision, confidence_score, close_price, stop_loss, take_profit, finbert_score)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (
+            %s,
+            COALESCE(%s, (SELECT MAX(price_date) FROM market_prices)),
+            %s, %s, %s, %s, %s, %s
+        )
         ON CONFLICT (symbol, signal_date)
         DO UPDATE SET
             decision = EXCLUDED.decision,
@@ -552,7 +555,7 @@ def persist_signal(symbol: str, decision: str, score: float, close: float, risk:
     """
     with get_db_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(query, (symbol, sig_dt, decision[:250], score, close, risk["stop_loss"], risk["take_profit"], sentiment))
+            cur.execute(query, (symbol, bar_date, decision[:250], score, close, risk["stop_loss"], risk["take_profit"], sentiment))
         conn.commit()
 
 
