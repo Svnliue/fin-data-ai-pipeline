@@ -17,6 +17,10 @@ from config import (
     FINBERT_HALF_LIFE_DAYS,
     ADX_MIN_TREND,
     STRONG_VOL_RATIO,
+    BUY_SCORE_THRESHOLD,
+    STRONG_BUY_SCORE_THRESHOLD,
+    CB_PEAK_LOOKBACK_DAYS,
+    RUNNER_AFTER_TP1,
     get_active_asset_map,
     get_all_asset_map,
     ASSET_PROFILES,
@@ -484,12 +488,12 @@ def generate_signal(
     cash_based_shares = int(max(0.0, available_cash) // max(0.01, close))
     suggested_shares = min(risk_based_shares, cap_based_shares, cash_based_shares)
 
-    if suggested_shares <= 0 and score >= 1.5:
+    if suggested_shares <= 0 and score >= BUY_SCORE_THRESHOLD:
         hard_lock_reasons.append(f"Yetersiz Serbest Nakit (${available_cash:.2f})")
 
-    if score >= 2.25:
+    if score >= STRONG_BUY_SCORE_THRESHOLD:
         decision = "GÜÇLÜ AL" if not hard_lock_reasons else f"BEKLE (KİLİTLİ: {' + '.join(hard_lock_reasons)})"
-    elif score >= 1.5:
+    elif score >= BUY_SCORE_THRESHOLD:
         decision = "AL" if not hard_lock_reasons else f"BEKLE (KİLİTLİ: {' + '.join(hard_lock_reasons)})"
     else:
         decision = "GİRİŞ UYGUN DEĞİL (ZAYIF / NÖTR TREND)"
@@ -570,7 +574,7 @@ def evaluate_held_position(
         decision = f"POZİSYONU KAPAT (LEVERAGED MAX SÜRE DOLDU: {days_held}/{max_hold} GÜN — VOLATILITY DECAY)"
     elif score <= -1.5 or (sma20 is not None and close < sma20 and score < 0):
         decision = "POZİSYONU KAPAT (SAT — TREND / MOMENTUM BOZULDU)"
-    elif close >= tp2_target:
+    elif close >= tp2_target and not (RUNNER_AFTER_TP1 and scaled_out):
         decision = "KÂR AL VE KAPAT (TP-2 ANA HEDEF GELDİ)"
     elif close >= tp1_target and not scaled_out:
         trailing_sl = round(max(trailing_sl, entry_price * BREAKEVEN_BUFFER), 2)
@@ -633,10 +637,12 @@ def load_daily_realized_pnl() -> float:
 
 
 def evaluate_circuit_breaker(effective_capital: float, daily_pnl: float, base_capital: float = PORTFOLIO_CAPITAL, peak_capital: float | None = None) -> tuple[bool, str]:
-    ref_peak = max(base_capital, peak_capital or base_capital)
+    # Tepe verilmisse (yuvarlanan pencere) taban sermayeye zorlanmaz; yoksa taban sermaye referanstir.
+    ref_peak = peak_capital if (peak_capital is not None and peak_capital > 0) else base_capital
     dd_pct = (ref_peak - effective_capital) / ref_peak if ref_peak > 0 else 0.0
     if dd_pct >= MAX_DRAWDOWN_PCT:
-        return True, f"Max Drawdown Devre Kesici (-{dd_pct*100:.1f}% >= -{MAX_DRAWDOWN_PCT*100:.0f}%)"
+        window_note = f" | tepe: son {CB_PEAK_LOOKBACK_DAYS} gun" if peak_capital is not None else ""
+        return True, f"Max Drawdown Devre Kesici (-{dd_pct*100:.1f}% >= -{MAX_DRAWDOWN_PCT*100:.0f}%{window_note})"
     daily_loss_pct = (-daily_pnl) / base_capital if base_capital > 0 else 0.0
     if daily_loss_pct >= MAX_DAILY_LOSS_PCT:
         return True, f"Gunluk Zarar Devre Kesici (-{daily_loss_pct*100:.1f}% >= -{MAX_DAILY_LOSS_PCT*100:.0f}%)"
@@ -663,16 +669,24 @@ def _update_position_trailing_state(symbol: str, stop_loss: float, tp1: float, t
         log.error(f"{symbol} trailing stop state DB'ye yazılamadı: {exc}")
 
 
-def load_peak_equity(base_capital: float = PORTFOLIO_CAPITAL) -> float:
+def load_peak_equity(lookback_days: int = CB_PEAK_LOOKBACK_DAYS) -> float:
+    """
+    Devre kesici icin YUVARLANAN pencere tepesi: son `lookback_days` gundeki en yuksek MTM ozsermaye.
+    Tum zamanlarin tepesi kullanilmaz; aksi halde bir kez %12 dusen bot sonsuza dek kilitli kalirdi.
+    Kayit yoksa veya DB hatasi varsa 0.0 doner (cagiran taraf mevcut ozsermayeyi tepe sayar).
+    """
     try:
         with get_db_connection() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT COALESCE(MAX(peak_equity), 0)::float FROM equity_snapshots;")
+                cur.execute(
+                    "SELECT MAX(mtm_equity)::float FROM equity_snapshots WHERE snapshot_date >= CURRENT_DATE - %s;",
+                    (int(lookback_days),),
+                )
                 val = cur.fetchone()
-                return max(base_capital, float(val[0]) if val else 0.0)
+                return float(val[0]) if val and val[0] is not None else 0.0
     except Exception as exc:
-        log.warning(f"Peak equity okunamadi, base_capital kullaniliyor: {exc}")
-        return base_capital
+        log.warning(f"Peak equity okunamadi, mevcut ozsermaye tepe sayilacak: {exc}")
+        return 0.0
 
 
 def save_equity_snapshot(
@@ -869,7 +883,7 @@ def run_analysis(persist: bool = True, check_stale: bool | None = None) -> dict:
     radar_candidates = []
     unrealized_pnl = round(sum((float(rows_by_sym[s]['close']) - p['entry_price']) * p['shares'] for s, p in positions.items() if s in rows_by_sym), 2)
     mtm_equity = round(effective_capital + unrealized_pnl, 2)
-    prev_peak = load_peak_equity(PORTFOLIO_CAPITAL) if persist else PORTFOLIO_CAPITAL
+    prev_peak = load_peak_equity() if persist else 0.0
     peak_equity = round(max(prev_peak, effective_capital, mtm_equity), 2)
     drawdown_pct = round(((mtm_equity - peak_equity) / peak_equity) * 100.0, 2) if peak_equity > 0 else 0.0
     cb_active, cb_reason = evaluate_circuit_breaker(mtm_equity, load_daily_realized_pnl(), peak_capital=peak_equity)

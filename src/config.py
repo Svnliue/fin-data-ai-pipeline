@@ -31,31 +31,36 @@ STALE_DATA_MAX_DAYS = int(os.getenv("STALE_DATA_MAX_DAYS", "5"))
 FINBERT_HALF_LIFE_DAYS = float(os.getenv("FINBERT_HALF_LIFE_DAYS", "2.0"))
 ADX_MIN_TREND = float(os.getenv("ADX_MIN_TREND", "20.0"))
 STRONG_VOL_RATIO = float(os.getenv("STRONG_VOL_RATIO", "1.5"))
+BUY_SCORE_THRESHOLD = float(os.getenv("BUY_SCORE_THRESHOLD", "1.5"))
+STRONG_BUY_SCORE_THRESHOLD = float(os.getenv("STRONG_BUY_SCORE_THRESHOLD", "2.25"))
+CB_PEAK_LOOKBACK_DAYS = int(os.getenv("CB_PEAK_LOOKBACK_DAYS", "60"))
+# Hipotez bayragi: True ise TP-1 sonrasi kalan yarim pozisyon TP-2 ile kapatilmaz, sadece trailing stop ile tasinir.
+RUNNER_AFTER_TP1 = os.getenv("RUNNER_AFTER_TP1", "false").strip().lower() in ("1", "true", "yes")
 SCHEDULE_TIME = os.getenv("SCHEDULE_TIME", "16:15")
 
 ASSET_PROFILES = {
     "STOCK": {
         "require_macro_bull": True,
         "require_stock_sma200": True,
-        "sl_atr": 2.5,
+        "sl_atr": 3.0,
         "tp1_atr": 2.0,
-        "tp2_atr": 4.5,
+        "tp2_atr": 5.0,
         "max_hold_days": None,
     },
     "COMMODITY": {
         "require_macro_bull": False,
         "require_stock_sma200": True,
-        "sl_atr": 2.5,
+        "sl_atr": 3.0,
         "tp1_atr": 2.0,
-        "tp2_atr": 4.5,
+        "tp2_atr": 5.0,
         "max_hold_days": None,
     },
     "SECTOR_ETF": {
         "require_macro_bull": False,
         "require_stock_sma200": True,
-        "sl_atr": 2.5,
+        "sl_atr": 3.0,
         "tp1_atr": 2.0,
-        "tp2_atr": 4.5,
+        "tp2_atr": 5.0,
         "max_hold_days": None,
     },
     "LEVERAGED": {

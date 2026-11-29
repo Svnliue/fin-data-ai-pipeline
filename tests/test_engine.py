@@ -637,3 +637,195 @@ def test_query_financial_rag_service_returns_structured_dict(monkeypatch):
     assert res["symbol"] == "NVDA"
     assert res["price_summary"]["end_close"] == 140.0
     assert len(res["news"]) == 1
+
+
+def test_exit_reason_is_recorded_for_trend_breakdown():
+    from backtest import _advance_position
+
+    pos = {
+        "shares": 10.0, "entry_price": 100.0, "entry_date": date(2026, 1, 1),
+        "initial_atr": 2.0, "stop_loss": 90.0, "tp1": 103.0, "tp2": 107.0,
+        "scaled_out": False, "realized_partial": 0.0, "entry_fee": 1.0, "pending": None,
+    }
+    row = {
+        "price_date": date(2026, 1, 5), "open": 99.0, "high": 99.5, "low": 98.0, "close": 98.5,
+        "sma_20": 101.0, "sma_50": 103.0, "sma_200": 80.0, "rsi_14": 45.0,
+        "atr_14": 2.0, "vol_ratio": 1.0, "rs_vs_qqq_pct": -4.0,
+    }
+    new_pos, _, _ = _advance_position(pos, row, date(2026, 1, 5), "STOCK")
+    assert new_pos["pending"] == "FULL"
+    assert new_pos["pending_reason"] == "Trend/momentum bozulmasi"
+
+    next_row = {**row, "price_date": date(2026, 1, 6), "open": 98.0, "low": 97.0, "close": 97.5}
+    held = new_pos
+    closed, _, _ = _advance_position(held, next_row, date(2026, 1, 6), "STOCK")
+    assert closed is None
+    assert held["exit_reason"] == "Trend/momentum bozulmasi"
+
+
+def test_exit_reason_intraday_stop_loss():
+    from backtest import _advance_position
+
+    pos = {
+        "shares": 10.0, "entry_price": 100.0, "entry_date": date(2026, 1, 1),
+        "initial_atr": 2.0, "stop_loss": 95.0, "tp1": 103.0, "tp2": 107.0,
+        "scaled_out": False, "realized_partial": 0.0, "entry_fee": 1.0, "pending": None,
+    }
+    row = {
+        "price_date": date(2026, 1, 3), "open": 99.0, "high": 99.5, "low": 94.0, "close": 96.0,
+        "sma_20": 98.0, "sma_50": 97.0, "sma_200": 80.0, "rsi_14": 45.0,
+        "atr_14": 2.0, "vol_ratio": 1.0, "rs_vs_qqq_pct": 0.0,
+    }
+    closed, proceeds, pnl = _advance_position(pos, row, date(2026, 1, 3), "STOCK")
+    assert closed is None
+    assert pos["exit_reason"] == "Stop-loss (gun ici/gap)"
+    assert pnl < 0
+
+
+def test_buy_hold_stats_return_and_drawdown():
+    from backtest import buy_hold_stats
+
+    res = buy_hold_stats([100.0, 120.0, 90.0, 110.0])
+    assert res["return_pct"] == 10.0
+    assert res["max_dd_pct"] == -25.0
+    assert buy_hold_stats([100.0]) == {"return_pct": 0.0, "max_dd_pct": 0.0}
+
+
+def test_split_prepared_by_date_uses_common_cut_date():
+    from backtest import split_prepared_by_date
+
+    def rows(start_offset: int, n: int) -> list[dict]:
+        return [{"price_date": date(2025, 1, 1) + timedelta(days=start_offset + i), "close": 100.0 + i} for i in range(n)]
+
+    prepared = {"LONG": rows(0, 100), "SHORT": rows(40, 60)}
+    train, test, cut = split_prepared_by_date(prepared, ratio=0.70)
+    assert cut == date(2025, 1, 1) + timedelta(days=70)
+    for sym_rows in train.values():
+        assert all(r["price_date"] < cut for r in sym_rows)
+    for sym_rows in test.values():
+        assert all(r["price_date"] >= cut for r in sym_rows)
+    assert "SHORT" in train and "SHORT" in test
+
+
+def test_summarize_exit_reasons_groups_and_sums():
+    from backtest import _summarize_exit_reasons
+
+    out = _summarize_exit_reasons([("A", 10.0), ("A", -4.0), ("B", 5.0)])
+    assert out["A"]["trades"] == 2
+    assert out["A"]["total_pnl"] == 6.0
+    assert out["A"]["win_rate"] == 50.0
+    assert out["B"]["avg_pnl"] == 5.0
+
+
+def test_portfolio_simulation_reports_exit_reasons_and_dates():
+    from backtest import run_portfolio_simulation
+
+    def make_rows(base: float) -> list[dict]:
+        rows = []
+        for i in range(40):
+            px = base + (i * 0.5)
+            rows.append({
+                "price_date": date(2026, 1, 1) + timedelta(days=i),
+                "open": px - 0.2, "high": px + 0.5, "low": px - 0.5, "close": px,
+                "atr_14": 1.5, "sma_20": px - 2.0, "sma_50": px - 5.0, "sma_200": px - 10.0,
+                "rsi_14": 58.0, "vol_ratio": 1.3, "rs_vs_qqq_pct": 4.0, "price_diff": 0.5,
+                "adx_14": 28.0, "macro_bull": True,
+            })
+        return rows
+
+    prepared = {"AAA": make_rows(100.0), "BBB": make_rows(101.0)}
+    res = run_portfolio_simulation(prepared, {"AAA": "STOCK", "BBB": "STOCK"})
+    assert res["start_date"] == date(2026, 1, 1)
+    assert res["end_date"] == date(2026, 2, 9)
+    assert sum(v["trades"] for v in res["exit_reasons"].values()) == res["total_trades"]
+
+
+def test_circuit_breaker_rolling_peak_does_not_floor_to_base_capital():
+    from signal_engine import evaluate_circuit_breaker
+
+    # Sermaye tabanin altinda ama yakin tepeye gore dusus kucuk: kilit OLMAMALI
+    triggered, _ = evaluate_circuit_breaker(9500.0, 0.0, base_capital=10000.0, peak_capital=9700.0)
+    assert triggered is False
+    # Yakin tepeye gore %13+ dusus: kilit OLMALI ve pencere notu gorunmeli
+    triggered, reason = evaluate_circuit_breaker(9500.0, 0.0, base_capital=10000.0, peak_capital=11000.0)
+    assert triggered is True
+    assert "Drawdown" in reason and "gun" in reason
+
+
+def test_load_peak_equity_returns_zero_on_db_error(monkeypatch):
+    import signal_engine
+
+    def boom():
+        raise RuntimeError("db yok")
+
+    monkeypatch.setattr(signal_engine, "get_db_connection", boom)
+    assert signal_engine.load_peak_equity() == 0.0
+
+
+def test_buy_score_threshold_is_configurable(monkeypatch):
+    import signal_engine
+
+    row = {
+        "close": 105.0, "sma_20": 100.0, "sma_50": 95.0, "sma_200": 85.0,
+        "rsi_14": 58.0, "atr_14": 3.0, "vol_ratio": 1.0, "rs_vs_qqq_pct": 4.0,
+        "price_diff": 1.0, "adx_14": 25.0,
+    }
+    decision, _, _, _ = signal_engine.generate_signal(row, "STOCK", 0.0, True)
+    assert decision in ("AL", "GÜÇLÜ AL")
+
+    monkeypatch.setattr(signal_engine, "BUY_SCORE_THRESHOLD", 100.0)
+    monkeypatch.setattr(signal_engine, "STRONG_BUY_SCORE_THRESHOLD", 100.0)
+    decision, _, _, _ = signal_engine.generate_signal(row, "STOCK", 0.0, True)
+    assert decision.startswith("GİRİŞ UYGUN DEĞİL")
+
+
+def test_runner_mode_skips_tp2_after_scale_out(monkeypatch):
+    import signal_engine
+
+    position = {
+        "shares": 5.0, "entry_price": 100.0, "entry_date": date(2026, 1, 1),
+        "initial_atr": 2.0, "stop_loss": 100.2, "tp1": 104.0, "tp2": 110.0,
+        "scaled_out": True,
+    }
+    row = {
+        "price_date": date(2026, 1, 10), "close": 112.0, "sma_20": 108.0, "sma_50": 104.0,
+        "sma_200": 90.0, "rsi_14": 62.0, "atr_14": 2.0, "vol_ratio": 1.0,
+        "rs_vs_qqq_pct": 3.0, "price_diff": 1.0, "adx_14": 28.0,
+    }
+    monkeypatch.setattr(signal_engine, "RUNNER_AFTER_TP1", False)
+    decision, _, _, _ = signal_engine.evaluate_held_position(row, position, "STOCK", 0.0, as_of_date=date(2026, 1, 10))
+    assert decision.startswith("KÂR AL VE KAPAT")
+
+    monkeypatch.setattr(signal_engine, "RUNNER_AFTER_TP1", True)
+    decision, _, _, _ = signal_engine.evaluate_held_position(row, position, "STOCK", 0.0, as_of_date=date(2026, 1, 10))
+    assert decision.startswith("TUT")
+
+
+def test_portfolio_simulation_reports_exposure_metrics():
+    from backtest import run_portfolio_simulation
+
+    rows = []
+    for i in range(40):
+        px = 100.0 + (i * 0.5)
+        rows.append({
+            "price_date": date(2026, 1, 1) + timedelta(days=i),
+            "open": px - 0.2, "high": px + 0.5, "low": px - 0.5, "close": px,
+            "atr_14": 1.5, "sma_20": px - 2.0, "sma_50": px - 5.0, "sma_200": px - 10.0,
+            "rsi_14": 58.0, "vol_ratio": 1.3, "rs_vs_qqq_pct": 4.0, "price_diff": 0.5,
+            "adx_14": 28.0, "macro_bull": True,
+        })
+    res = run_portfolio_simulation({"AAA": rows}, {"AAA": "STOCK"})
+    assert 0.0 < res["avg_exposure_pct"] <= 100.0
+    assert 0.0 < res["days_in_market_pct"] <= 100.0
+
+    empty = run_portfolio_simulation({"AAA": [dict(r, rsi_14=99.0, sma_20=r["close"] + 5.0) for r in rows]}, {"AAA": "STOCK"})
+    assert empty["avg_exposure_pct"] == 0.0
+
+
+def test_frozen_exit_profile_values():
+    from config import ASSET_PROFILES
+
+    for key in ("STOCK", "COMMODITY", "SECTOR_ETF"):
+        assert ASSET_PROFILES[key]["sl_atr"] == 3.0
+        assert ASSET_PROFILES[key]["tp1_atr"] == 2.0
+        assert ASSET_PROFILES[key]["tp2_atr"] == 5.0

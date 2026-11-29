@@ -29,6 +29,19 @@ ENTRY_DECISIONS = ("AL", "GÜÇLÜ AL")
 PARTIAL_FRACTION = 0.5
 
 
+def _exit_reason_from_decision(decision: str) -> str:
+    """Canli motorun kapanis kararini rapor icin kisa bir cikis nedenine cevirir."""
+    if "TRAILING STOP" in decision:
+        return "Trailing stop (kapanis)"
+    if "MAX SÜRE" in decision:
+        return "Kaldirac max sure"
+    if "TREND / MOMENTUM" in decision:
+        return "Trend/momentum bozulmasi"
+    if "TP-2" in decision:
+        return "TP-2 hedefi"
+    return "Diger"
+
+
 def _is_full_exit(decision: str) -> bool:
     return decision.startswith("POZİSYONU KAPAT") or decision.startswith("KÂR AL VE KAPAT")
 
@@ -98,6 +111,7 @@ def _advance_position(pos: dict, r: dict, dt: date, asset_type: str):
     pending = pos.get("pending")
     pos["pending"] = None
     if pending == "FULL":
+        pos["exit_reason"] = pos.get("pending_reason") or "Diger"
         proceeds, pnl = _close_position(pos, open_px * (1.0 - SLIPPAGE_RATE))
         return None, proceeds, pnl
     if pending == "PARTIAL" and not pos["scaled_out"]:
@@ -118,6 +132,7 @@ def _advance_position(pos: dict, r: dict, dt: date, asset_type: str):
     elif low_px <= stop:
         exit_px = stop * (1.0 - SLIPPAGE_RATE)
     if exit_px is not None:
+        pos["exit_reason"] = "Stop (TP-1 sonrasi breakeven/trailing)" if pos["scaled_out"] else "Stop-loss (gun ici/gap)"
         proceeds, pnl = _close_position(pos, exit_px)
         return None, cash_delta + proceeds, pnl
 
@@ -128,6 +143,7 @@ def _advance_position(pos: dict, r: dict, dt: date, asset_type: str):
     pos["stop_loss"] = max(pos["stop_loss"], risk["stop_loss"])  # canli: GREATEST(stop_loss, yeni_stop)
     if _is_full_exit(decision):
         pos["pending"] = "FULL"
+        pos["pending_reason"] = _exit_reason_from_decision(decision)
     elif _is_partial_exit(decision) and not pos["scaled_out"]:
         pos["pending"] = "PARTIAL"
     return pos, cash_delta, None
@@ -228,6 +244,78 @@ def _simulate_slice(rows: list[dict], asset_type: str) -> dict:
     return result
 
 
+def buy_hold_stats(closes: list[float]) -> dict:
+    """Kapanis serisi icin al-tut getirisi ve max drawdown (yuzde)."""
+    closes = [float(c) for c in closes if c is not None]
+    if len(closes) < 2 or closes[0] <= 0:
+        return {"return_pct": 0.0, "max_dd_pct": 0.0}
+    peak = closes[0]
+    max_dd = 0.0
+    for c in closes:
+        peak = max(peak, c)
+        dd = ((c - peak) / peak) * 100.0
+        max_dd = min(max_dd, dd)
+    return {
+        "return_pct": round(((closes[-1] - closes[0]) / closes[0]) * 100.0, 2),
+        "max_dd_pct": round(max_dd, 2),
+    }
+
+
+def benchmark_buy_hold(raw_df: pl.DataFrame, symbol: str, start: date | None, end: date | None) -> dict | None:
+    if start is None or end is None:
+        return None
+    sub = raw_df.filter(
+        (pl.col("symbol") == symbol) & (pl.col("price_date") >= start) & (pl.col("price_date") <= end)
+    ).sort("price_date")
+    if sub.height < 2:
+        return None
+    return buy_hold_stats(sub["close"].to_list())
+
+
+def equal_weight_buy_hold(prepared: dict[str, list[dict]], start: date | None, end: date | None) -> dict | None:
+    """Evrendeki her sembolu esit agirlikla al-tut (yeniden dengeleme yok): ortalama getiri."""
+    rets = []
+    for rows in prepared.values():
+        closes = [float(r["close"]) for r in rows if start is not None and end is not None and start <= r["price_date"] <= end]
+        if len(closes) >= 2 and closes[0] > 0:
+            rets.append((closes[-1] - closes[0]) / closes[0] * 100.0)
+    if not rets:
+        return None
+    return {"return_pct": round(sum(rets) / len(rets), 2), "symbols": len(rets)}
+
+
+def split_prepared_by_date(prepared: dict[str, list[dict]], ratio: float = 0.70) -> tuple[dict, dict, date | None]:
+    """
+    Tum semboller icin ORTAK bir kesim tarihiyle egitim/test ayrimi.
+    (Sembol bazli satir indeksiyle bolmek kisa gecmisli sembollerde farkli takvim donemleri uretir.)
+    """
+    all_dates = sorted({r["price_date"] for rows in prepared.values() for r in rows})
+    if len(all_dates) < 50:
+        return {}, {}, None
+    cut = all_dates[int(len(all_dates) * ratio)]
+    train = {s: [r for r in rows if r["price_date"] < cut] for s, rows in prepared.items()}
+    test = {s: [r for r in rows if r["price_date"] >= cut] for s, rows in prepared.items()}
+    train = {s: rows for s, rows in train.items() if len(rows) >= 30}
+    test = {s: rows for s, rows in test.items() if len(rows) >= 20}
+    return train, test, cut
+
+
+def _summarize_exit_reasons(records: list[tuple[str, float]]) -> dict[str, dict]:
+    by_reason: dict[str, list[float]] = {}
+    for reason, pnl in records:
+        by_reason.setdefault(reason, []).append(pnl)
+    summary = {}
+    for reason, pnls in by_reason.items():
+        wins = sum(1 for p in pnls if p > 0)
+        summary[reason] = {
+            "trades": len(pnls),
+            "total_pnl": round(sum(pnls), 2),
+            "avg_pnl": round(sum(pnls) / len(pnls), 2),
+            "win_rate": round(wins / len(pnls) * 100.0, 1),
+        }
+    return summary
+
+
 def _prepare_all_symbols(raw_df: pl.DataFrame, asset_map: dict[str, str]) -> tuple[dict[str, list[dict]], dict]:
     qqq_df = raw_df.filter(pl.col("symbol") == BENCHMARK_SYMBOL).sort("price_date")
     qqq_ind = add_technical_indicators(qqq_df).with_columns(
@@ -263,7 +351,9 @@ def run_portfolio_simulation(prepared: dict[str, list[dict]], asset_map: dict[st
     pending_entries: dict[str, dict] = {}
     last_close: dict[str, float] = {}
     closed_pnls: list[float] = []
+    exit_records: list[tuple[str, float]] = []
     equity_curve = [PORTFOLIO_CAPITAL]
+    exposure_samples: list[float] = []
     max_concurrent = 0
 
     def _equity() -> float:
@@ -293,10 +383,12 @@ def run_portfolio_simulation(prepared: dict[str, list[dict]], asset_map: dict[st
             r = date_lookup[sym].get(dt)
             if r is None:
                 continue
-            new_pos, cash_delta, pnl = _advance_position(positions[sym], r, dt, asset_map.get(sym, "STOCK"))
+            held = positions[sym]
+            new_pos, cash_delta, pnl = _advance_position(held, r, dt, asset_map.get(sym, "STOCK"))
             cash += cash_delta
             if pnl is not None:
                 closed_pnls.append(pnl)
+                exit_records.append((held.get("exit_reason", "Diger"), pnl))
             if new_pos is None:
                 del positions[sym]
 
@@ -307,6 +399,7 @@ def run_portfolio_simulation(prepared: dict[str, list[dict]], asset_map: dict[st
 
         # 3. Kapanista yeni giris sinyalleri (canli radar mantigi: yuksek skora oncelik)
         equity = _equity()
+        exposure_samples.append(((equity - cash) / equity) if equity > 0 else 0.0)
         open_count = len(positions)
         group_counts: dict[str, int] = {}
         for p_sym in positions:
@@ -359,6 +452,7 @@ def run_portfolio_simulation(prepared: dict[str, list[dict]], asset_map: dict[st
         proceeds, pnl = _close_position(pos, exit_px)
         cash += proceeds
         closed_pnls.append(pnl)
+        exit_records.append(("Donem sonu (acik pozisyon)", pnl))
     if len(equity_curve) > 1:
         equity_curve[-1] = cash
 
@@ -367,6 +461,11 @@ def run_portfolio_simulation(prepared: dict[str, list[dict]], asset_map: dict[st
     result["total_return_pct"] = round(((cash - PORTFOLIO_CAPITAL) / PORTFOLIO_CAPITAL) * 100.0, 2)
     result["total_trades"] = result["trades"]
     result["max_concurrent_positions"] = max_concurrent
+    result["start_date"] = all_dates[0] if all_dates else None
+    result["end_date"] = all_dates[-1] if all_dates else None
+    result["exit_reasons"] = _summarize_exit_reasons(exit_records)
+    result["avg_exposure_pct"] = round(sum(exposure_samples) / len(exposure_samples) * 100.0, 1) if exposure_samples else 0.0
+    result["days_in_market_pct"] = round(sum(1 for x in exposure_samples if x > 0.001) / len(exposure_samples) * 100.0, 1) if exposure_samples else 0.0
     return result
 
 
@@ -392,6 +491,11 @@ def run_backtest() -> tuple[list[dict], dict]:
         })
 
     portfolio_summary = run_portfolio_simulation(prepared, asset_map)
+    start, end = portfolio_summary.get("start_date"), portfolio_summary.get("end_date")
+    portfolio_summary["benchmark"] = {
+        BENCHMARK_SYMBOL: benchmark_buy_hold(raw_df, BENCHMARK_SYMBOL, start, end),
+        "equal_weight": equal_weight_buy_hold(prepared, start, end),
+    }
     return results, portfolio_summary
 
 
@@ -417,6 +521,25 @@ def main():
         f"İşlem: {pf_sim['total_trades']} | Win: %{pf_sim['win_rate']:.1f} | "
         f"PF: {pf_sim['profit_factor']:.2f} | Sharpe: {pf_sim['sharpe']:.2f} | MaxDD: {pf_sim['max_dd_pct']:.2f}%"
     )
+    print(f"YATIRIM ORANI | Ortalama: %{pf_sim['avg_exposure_pct']:.1f} | Piyasada geçirilen gün: %{pf_sim['days_in_market_pct']:.1f}")
+    print("=" * 112)
+
+    print(f"DÖNEM: {pf_sim.get('start_date')} -> {pf_sim.get('end_date')}")
+    bench = pf_sim.get("benchmark") or {}
+    qqq = bench.get(BENCHMARK_SYMBOL)
+    eqw = bench.get("equal_weight")
+    if qqq:
+        alpha = pf_sim["total_return_pct"] - qqq["return_pct"]
+        print(f"KIYAS | {BENCHMARK_SYMBOL} al-tut: {qqq['return_pct']:+.2f}% (MaxDD {qqq['max_dd_pct']:.2f}%) | "
+              f"Strateji - {BENCHMARK_SYMBOL} (alpha): {alpha:+.2f} puan")
+    if eqw:
+        alpha_ew = pf_sim["total_return_pct"] - eqw["return_pct"]
+        print(f"KIYAS | Evren esit agirlik al-tut ({eqw['symbols']} sembol): {eqw['return_pct']:+.2f}% | "
+              f"Strateji - evren al-tut: {alpha_ew:+.2f} puan")
+    print("-" * 112)
+    print(f"{'CIKIS NEDENI':<40} | {'ISLEM':>5} | {'TOPLAM PNL':>11} | {'ORT. PNL':>9} | {'WIN%':>6}")
+    for reason, st in sorted(pf_sim.get("exit_reasons", {}).items(), key=lambda kv: kv[1]["total_pnl"], reverse=True):
+        print(f"{reason:<40} | {st['trades']:>5} | ${st['total_pnl']:>+10.2f} | ${st['avg_pnl']:>+8.2f} | {st['win_rate']:>5.1f}%")
     print("=" * 112)
 
 

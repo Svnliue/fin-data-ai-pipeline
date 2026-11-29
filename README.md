@@ -1,4 +1,4 @@
-# Fin-Data AI Pipeline (Alpha Engine v4.9.17)
+# Fin-Data AI Pipeline (Alpha Engine v4.9.18)
 
 Çok varlıklı (**STOCK**, **COMMODITY**, **SECTOR_ETF**, **LEVERAGED**) kantitatif karar destek, portföy yönetim, finansal NLP duygu analizi ve rejim doğrulama boru hattı.
 
@@ -12,7 +12,7 @@
                                                             +------------+------------+
                                                                          |
     +-------------------+     +-----------------------+                  v
-    |  Telegram Bot     | <-- |  Alpha Engine v4.9.17  | <-- +-------------------------+
+    |  Telegram Bot     | <-- |  Alpha Engine v4.9.18  | <-- +-------------------------+
     |  & CLI Raporu     |     |  (Risk, Trailing SL,  |     |  ProsusAI/finbert       |
     +-------------------+     |   Forward-Test, OOS)  |     |  (DB Skor Önbelleği)    |
                               +-----------------------+     +-------------------------+
@@ -32,8 +32,8 @@
 * Son 7 günün haberleri analiz edilirken yalnızca `market_news.finbert_score IS NULL` olan yeni haberler FinBERT modelinden geçirilir ve net skor veritabanına kaydedilir; önceden skorlanmış haberler önbellekten okunur.
 
 ### 4. Varlık Sınıfına Duyarlı Karar ve Risk Motoru (`src/signal_engine.py`, `src/indicators.py`)
-* **STOCK:** Makro rejim filtresi (`QQQ >= SMA-200`), `Fiyat >= SMA-200`, 3 günlük bilanço koruması, haber ve hacim/fiyat (`price_diff`) şok kilitleri ve dinamik ATR risk planı (`SL: 2.5x ATR`, `TP-1: 2.0x ATR`, `TP-2: 4.5x ATR`).
-* **COMMODITY / SECTOR_ETF:** Makro hisse ayı rejiminden bağımsız değerlendirilir (`GLD`, `XLE` vb.; `SL: 2.5x ATR`, `TP-1: 2.0x ATR`, `TP-2: 4.5x ATR`).
+* **STOCK:** Makro rejim filtresi (`QQQ >= SMA-200`), `Fiyat >= SMA-200`, 3 günlük bilanço koruması, haber ve hacim/fiyat (`price_diff`) şok kilitleri ve dinamik ATR risk planı (`SL: 3.0x ATR`, `TP-1: 2.0x ATR`, `TP-2: 5.0x ATR`).
+* **COMMODITY / SECTOR_ETF:** Makro hisse ayı rejiminden bağımsız değerlendirilir (`GLD`, `XLE` vb.; `SL: 3.0x ATR`, `TP-1: 2.0x ATR`, `TP-2: 5.0x ATR`).
 * **LEVERAGED:** Sıkı stop (`1.5x ATR`), hedefler (`1.5x / 2.5x ATR`) ve 15 takvim günü maksimum elde tutma koruması (`IREX` vb.).
 
 ### 5. Portföy Yönetimi, Trailing Stop ve İşlem Defteri (`src/portfolio_cli.py`)
@@ -49,6 +49,24 @@
 * `signal_history` tablosuna gerçek fiyat barı tarihi (`bar_date`) yazılır ve geçmiş sinyallerin 5 ve 10 işlem günü sonraki gerçek getirileri (`outcome_5d_pct`, `outcome_10d_pct`) otomatik güncellenir.
 * `.env` içerisinde `TELEGRAM_BOT_TOKEN` ve `TELEGRAM_CHAT_ID` tanımlıysa aksiyon gerektiren sinyaller ve zamanlayıcı boru hattı hataları Telegram üzerinden iletilir.
 * `scheduler.py` hafta sonlarını ve ABD NYSE resmi tatillerini atlayarak `SCHEDULE_TIME` (`America/New_York`) saatinde tam boru hattını çalıştırır.
+
+### 8. Giriş Filtreleri ve Devre Kesici (Güncel Davranış)
+* **Giriş eşiği:** `AL` için skor `>= BUY_SCORE_THRESHOLD` (varsayılan `1.5`), `GÜÇLÜ AL` için `>= STRONG_BUY_SCORE_THRESHOLD` (`2.25`).
+* **ADX kilidi:** `ADX(14) < ADX_MIN_TREND` (varsayılan `20`) ise yatay piyasa nedeniyle giriş kilitlenir.
+* **Yöne duyarlı hacim:** `STRONG_VOL_RATIO` üstü hacimde alıcı gün `+0.5`, satıcı gün `-0.5` puan verir. Düşüş trendinde RSI aşırı satım puanı verilmez (düşen bıçak kilidi).
+* **Devre kesici tepesi yuvarlanan penceredir:** son `CB_PEAK_LOOKBACK_DAYS` (`60`) gündeki en yüksek MTM özsermaye referans alınır. Tüm zamanların tepesi kullanılmaz; böylece bir kez `MAX_DRAWDOWN_PCT` aşıldığında bot sonsuza dek kilitli kalmaz, eski tepe pencereden çıkınca kilit kendiliğinden açılır.
+* **Backtest raporu** çıkış nedeni kırılımını (stop, TP-2, trend bozulması, max süre...) ve aynı dönemin QQQ ile evren al-tut kıyasını (alpha) içerir.
+* `scripts/walk_forward_and_exits.py` tüm semboller için ortak kesim tarihiyle train/test ayırır ve ADX/eşik filtrelerini gerçekten kapatarak ablation yapar.
+
+## Konumlandırma ve Sınırlar
+
+Bu proje **"kazandıran sistem" değil, riski kontrollü bir sinyal / karar destek aracıdır.** Emir göndermez; sinyal, risk planı ve portföy takibi üretir.
+
+* Backtest (2022-09 → 2026-11, canlı karar motoruyla, next-open + slippage + komisyon): strateji **QQQ al-tut getirisini geçmez**; amaç getiri maksimizasyonu değil, düşük drawdown ve disiplinli çıkıştır. Güncel rakamlar için `python src/backtest.py` çıktısındaki KIYAS satırlarına bakın.
+* Backtest'e FinBERT haber skoru, bilanço koruması ve devre kesici dahil değildir; canlı sonuçlar farklı olabilir. Evren bugünün bilinen hisselerinden oluştuğu için hayatta kalma yanlılığı içerir.
+* Çıkış ayarları (`SL 3.0 / TP-1 2.0 / TP-2 5.0 x ATR`) dondurulmuştur. Parametre seçimi için test dönemini tekrar kullanmayın; asıl doğrulama ileri testtir (`signal_history` 5g/10g sonuçları, `scripts/signal_report.py`).
+* `RUNNER_AFTER_TP1` (TP-1 sonrası yalnızca trailing stop) bir hipotez bayrağıdır ve varsayılan olarak kapalıdır.
+* Bu yazılım yatırım tavsiyesi değildir.
 
 ## Proje Dizin Yapısı
 
@@ -76,7 +94,7 @@
     │   ├── pipeline_runner.py       # Uçtan uca ana boru hattı orkestratörü
     │   └── scheduler.py             # NYSE tatil duyarlı otonom zamanlayıcı
     ├── tests/
-    │   └── test_engine.py           # Birim ve entegrasyon test paketi (22 test)
+    │   └── test_engine.py           # Birim ve entegrasyon test paketi (41 test)
     ├── .dockerignore
     ├── .env.example
     ├── docker-compose.yml
