@@ -530,3 +530,110 @@ def test_watchlist_add_preserves_existing_type(monkeypatch):
     inserts = [p for sql, p in executed if "INSERT INTO watchlist" in sql]
     assert len(inserts) == 1
     assert inserts[0] == ("IREX", "LEVERAGED")
+
+
+def test_volume_direction_penalizes_high_volume_down_day():
+    row_down = {
+        "close": 105.0,
+        "sma_20": 100.0,
+        "sma_50": 95.0,
+        "sma_200": 85.0,
+        "rsi_14": 55.0,
+        "atr_14": 3.0,
+        "vol_ratio": 1.6,
+        "rs_vs_qqq_pct": 0.0,
+        "price_diff": -2.0,
+    }
+    _, score_down, reasons_down, _ = generate_signal(row_down, "STOCK", 0.0, True)
+    assert score_down == 1.0  # +1.5 trend - 0.5 high-volume selling day
+    assert any("satıcı hacim" in r for r in reasons_down)
+
+
+def test_falling_knife_rsi_oversold_does_not_reward_downtrend():
+    row_knife = {
+        "close": 80.0,
+        "sma_20": 90.0,
+        "sma_50": 100.0,
+        "sma_200": 110.0,
+        "rsi_14": 28.0,
+        "atr_14": 3.0,
+        "vol_ratio": 1.0,
+        "rs_vs_qqq_pct": -5.0,
+        "price_diff": -1.5,
+    }
+    decision, score, reasons, _ = generate_signal(row_knife, "LEVERAGED", 0.0, True)
+    assert score < 0
+    assert not decision.startswith(("AL", "GÜÇLÜ AL"))
+    assert any("tepki kilidi" in r for r in reasons)
+
+
+def test_radar_prioritizes_higher_confidence_score_over_alphabetical(monkeypatch):
+    import signal_engine
+
+    monkeypatch.setattr(signal_engine, "get_active_asset_map", lambda: {"AAPL": "STOCK", "NVDA": "STOCK", "MSFT": "STOCK"})
+    monkeypatch.setattr(signal_engine, "get_all_asset_map", lambda: {"AAPL": "STOCK", "NVDA": "STOCK", "MSFT": "STOCK"})
+    monkeypatch.setattr(signal_engine, "load_portfolio_positions", lambda: {})
+    monkeypatch.setattr(signal_engine, "load_realized_pnl", lambda: 0.0)
+    monkeypatch.setattr(signal_engine, "load_daily_realized_pnl", lambda: 0.0)
+    monkeypatch.setattr(signal_engine, "load_prices_df", lambda: pl.DataFrame({"symbol": ["QQQ"], "price_date": [date(2026, 11, 27)], "close": [500.0]}))
+    monkeypatch.setattr(signal_engine, "get_benchmark_metrics", lambda df: (True, 500.0, 480.0, 0.03))
+    monkeypatch.setattr(signal_engine, "compute_finbert_sentiment", lambda syms: {"AAPL": (0.0, 0.0, 0), "MSFT": (0.0, 0.0, 0), "NVDA": (0.6, 0.2, 3)})
+    monkeypatch.setattr(signal_engine, "get_days_to_earnings", lambda sym, atype: None)
+
+    tech_rows = pl.DataFrame([
+        {"symbol": "AAPL", "price_date": date(2026, 11, 27), "close": 150.0, "sma_20": 145.0, "sma_50": 140.0, "sma_200": 130.0, "rsi_14": 55.0, "atr_14": 3.0, "vol_ratio": 1.0, "rs_vs_qqq_pct": 0.0, "price_diff": 0.5, "adx_14": 22.0},
+        {"symbol": "MSFT", "price_date": date(2026, 11, 27), "close": 200.0, "sma_20": 195.0, "sma_50": 190.0, "sma_200": 170.0, "rsi_14": 55.0, "atr_14": 3.0, "vol_ratio": 1.4, "rs_vs_qqq_pct": 3.0, "price_diff": 1.5, "adx_14": 26.0},
+        {"symbol": "NVDA", "price_date": date(2026, 11, 27), "close": 140.0, "sma_20": 135.0, "sma_50": 130.0, "sma_200": 110.0, "rsi_14": 55.0, "atr_14": 3.0, "vol_ratio": 1.5, "rs_vs_qqq_pct": 5.0, "price_diff": 2.0, "adx_14": 30.0},
+    ])
+    monkeypatch.setattr(signal_engine, "compute_technical_and_risk", lambda df, syms, qqq_ret: tech_rows)
+
+    res = signal_engine.run_analysis(persist=False, check_stale=False)
+    by_sym = {r["symbol"]: r for r in res["radar"]}
+    assert by_sym["NVDA"]["decision"] == "GÜÇLÜ AL"
+    assert by_sym["MSFT"]["decision"] == "AL"
+    assert "STOCK Grup Limiti Dolu" in by_sym["AAPL"]["decision"]
+
+
+def test_stale_bar_check_locks_old_data():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from signal_engine import check_bar_freshness
+
+    ny_now = datetime(2026, 11, 29, 12, 0, tzinfo=ZoneInfo("America/New_York"))
+    stale, reason = check_bar_freshness(date(2026, 11, 20), date(2026, 11, 27), now_ny=ny_now)
+    assert stale is True
+    assert "Bayat Veri Kilidi" in reason
+
+    fresh, _ = check_bar_freshness(date(2026, 11, 27), date(2026, 11, 27), now_ny=ny_now)
+    assert fresh is False
+
+
+def test_adx_14_is_computed_in_indicators():
+    df = _build_synthetic_prices("NVDA", days=60, start_price=100.0, step=1.0)
+    result = compute_technical_and_risk(df, symbols=["NVDA"], qqq_ret_20d=0.01)
+    row = result.to_dicts()[0]
+    assert row["adx_14"] is not None
+    assert 0.0 <= row["adx_14"] <= 100.0
+
+
+def test_classify_decision_extracts_code_and_lock_reasons():
+    from signal_engine import classify_decision
+
+    assert classify_decision("GÜÇLÜ AL") == ("STRONG_BUY", [])
+    assert classify_decision("[PORTFÖY] KISMİ KÂR AL (%50 SAT + STOP MALİYETE ÇEKİLDİ)") == ("PARTIAL_EXIT", [])
+    code, locks = classify_decision("BEKLE (KİLİTLİ: QQQ < SMA200 Makro Ayı Rejimi + Bilanço Koruması (2 gün kaldı))")
+    assert code == "LOCKED"
+    assert locks == ["QQQ < SMA200 Makro Ayı Rejimi", "Bilanço Koruması (2 gün kaldı)"]
+
+
+def test_query_financial_rag_service_returns_structured_dict(monkeypatch):
+    import rag_query
+
+    monkeypatch.setattr(rag_query, "get_embedding_model", lambda: object())
+    monkeypatch.setattr(rag_query, "get_price_summary", lambda sym: {"symbol": sym, "end_close": 140.0})
+    monkeypatch.setattr(rag_query, "semantic_news_search", lambda model, q, symbol=None, top_k=3: [{"symbol": symbol, "title": "NVDA AI chip demand", "similarity": 0.89}])
+
+    res = rag_query.query_financial_rag("chip demand?", symbol="nvda", top_k=2)
+    assert res["symbol"] == "NVDA"
+    assert res["price_summary"]["end_close"] == 140.0
+    assert len(res["news"]) == 1

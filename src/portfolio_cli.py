@@ -1,10 +1,12 @@
 import sys
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 import polars as pl
 from db import get_db_connection
 from logger import get_logger
 from config import (
     ASSET_PROFILES,
+    BREAKEVEN_BUFFER,
     PORTFOLIO_CAPITAL,
     MAX_OPEN_POSITIONS,
     get_all_asset_map,
@@ -12,6 +14,7 @@ from config import (
 from watchlist_cli import add_symbol
 
 log = get_logger("portfolio_cli")
+NY_TZ = ZoneInfo("America/New_York")
 
 
 def _get_latest_atr(symbol: str, fallback_price: float) -> float:
@@ -95,7 +98,7 @@ def buy_position(symbol: str, shares: float, entry_price: float, entry_date_str:
     if shares <= 0 or entry_price <= 0:
         raise ValueError("Adet ve alış fiyatı 0'dan büyük olmalıdır.")
 
-    entry_dt = date.fromisoformat(entry_date_str) if entry_date_str else date.today()
+    entry_dt = date.fromisoformat(entry_date_str) if entry_date_str else datetime.now(NY_TZ).date()
 
     # Sembol zaten watchlist'te varsa manuel/mevcut asset_type ASLA ezilmez
     all_assets = get_all_asset_map()
@@ -200,7 +203,7 @@ def sell_position(symbol: str, shares: float | None = None, exit_price: float | 
                         updated_at = CURRENT_TIMESTAMP
                     WHERE symbol = %s;
                     """,
-                    (old_shares - sold_shares, round(entry_px * 1.002, 4), sym),
+                    (old_shares - sold_shares, round(entry_px * BREAKEVEN_BUFFER, 4), sym),
                 )
                 log.info(f"{sym} kısmi satış ({sold_shares} adet) | Realized PnL: ${realized_pnl:+.2f} | Stop maliyete çekildi")
         conn.commit()

@@ -56,7 +56,8 @@ INSERT INTO watchlist (symbol, asset_type, is_active) VALUES
     ('NVDA', 'STOCK', TRUE),
     ('MSFT', 'STOCK', TRUE),
     ('GLD', 'COMMODITY', TRUE),
-    ('XLE', 'SECTOR_ETF', TRUE)
+    ('XLE', 'SECTOR_ETF', TRUE),
+    ('IREX', 'LEVERAGED', TRUE)
 ON CONFLICT (symbol) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS portfolio_positions (

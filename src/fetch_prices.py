@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 import polars as pl
 import yfinance as yf
 from db import get_db_connection
-from config import get_active_symbols, BENCHMARK_SYMBOL, PRICE_PERIOD
+from config import get_active_symbols, BENCHMARK_SYMBOL, PRICE_PERIOD, STALE_DATA_MAX_DAYS
 from logger import get_logger
 
 log = get_logger("fetch_prices")
@@ -75,7 +75,8 @@ def fetch_with_retry(symbol: str, period: str, max_retries: int = 3) -> pl.DataF
             if not df.is_empty():
                 _check_trading_day_gaps(symbol, df)
                 last_date = df["price_date"].max()
-                if (date.today() - last_date).days > 5:
+                today_ny = datetime.now(NY_TZ).date()
+                if (today_ny - last_date).days > STALE_DATA_MAX_DAYS:
                     log.warning(f"{symbol}: Son fiyat bari bayat ({last_date}).")
             return df
 

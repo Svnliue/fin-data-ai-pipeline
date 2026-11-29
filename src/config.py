@@ -26,6 +26,11 @@ MAX_DRAWDOWN_PCT = float(os.getenv("MAX_DRAWDOWN_PCT", "0.12"))
 MAX_DAILY_LOSS_PCT = float(os.getenv("MAX_DAILY_LOSS_PCT", "0.03"))
 COMMISSION_RATE = float(os.getenv("COMMISSION_RATE", "0.001"))
 SLIPPAGE_RATE = float(os.getenv("SLIPPAGE_RATE", "0.0005"))
+BREAKEVEN_BUFFER = float(os.getenv("BREAKEVEN_BUFFER", "1.002"))
+STALE_DATA_MAX_DAYS = int(os.getenv("STALE_DATA_MAX_DAYS", "5"))
+FINBERT_HALF_LIFE_DAYS = float(os.getenv("FINBERT_HALF_LIFE_DAYS", "2.0"))
+ADX_MIN_TREND = float(os.getenv("ADX_MIN_TREND", "20.0"))
+STRONG_VOL_RATIO = float(os.getenv("STRONG_VOL_RATIO", "1.5"))
 SCHEDULE_TIME = os.getenv("SCHEDULE_TIME", "16:15")
 
 ASSET_PROFILES = {

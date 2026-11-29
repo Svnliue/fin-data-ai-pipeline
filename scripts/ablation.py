@@ -21,6 +21,8 @@ def _patch_scoring(
     disable_macro_filter: bool = False,
     min_vol_ratio: float | None = None,
     min_rs_pct: float | None = None,
+    min_adx: float | None = None,
+    max_entry_rsi: float | None = None,
 ):
     orig_score_factors = signal_engine._score_factors
     orig_generate_signal = signal_engine.generate_signal
@@ -59,7 +61,16 @@ def _patch_scoring(
         if disable_shock and len(args) >= 6:
             args = list(args)
             args[5] = None  # days_to_earnings devre disi
-        return orig_generate_signal(*args, **kwargs)
+        decision, score, reasons, risk = orig_generate_signal(*args, **kwargs)
+        row = args[0] if args else kwargs.get("row", {})
+        if decision in ("AL", "GÜÇLÜ AL"):
+            adx = row.get("adx_14")
+            rsi = row.get("rsi_14")
+            if min_adx is not None and (adx is None or float(adx) < min_adx):
+                decision = f"BEKLE (KİLİTLİ: ADX < {min_adx})"
+            elif max_entry_rsi is not None and rsi is not None and float(rsi) >= max_entry_rsi:
+                decision = f"BEKLE (KİLİTLİ: RSI >= {max_entry_rsi})"
+        return decision, score, reasons, risk
 
     signal_engine._score_factors = patched_score_factors
     signal_engine.generate_signal = patched_generate_signal
@@ -92,6 +103,9 @@ def main() -> None:
         ("06_Makro_Filtre_Kapali", {"disable_macro_filter": True}),
         ("07_Siki_Hacim_1.5x", {"min_vol_ratio": 1.5}),
         ("08_Siki_RS_4.0pct", {"min_rs_pct": 4.0}),
+        ("09_ADX_Filtre_20", {"min_adx": 20.0}),
+        ("10_ADX_Filtre_25", {"min_adx": 25.0}),
+        ("11_RSI_Tavan_78", {"max_entry_rsi": 78.0}),
     ]
 
     print("\n" + "=" * 108)

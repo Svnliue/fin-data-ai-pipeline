@@ -1,8 +1,10 @@
+import json
+import math
+import time
 from datetime import datetime, date, timezone
+from zoneinfo import ZoneInfo
 import polars as pl
-import torch
 import yfinance as yf
-from transformers import AutoTokenizer, AutoModelForSequenceClassification
 from db import get_db_connection
 from logger import get_logger
 from indicators import add_technical_indicators
@@ -10,6 +12,11 @@ from config import (
     MAX_SAME_GROUP_POSITIONS,
     MAX_DRAWDOWN_PCT,
     MAX_DAILY_LOSS_PCT,
+    BREAKEVEN_BUFFER,
+    STALE_DATA_MAX_DAYS,
+    FINBERT_HALF_LIFE_DAYS,
+    ADX_MIN_TREND,
+    STRONG_VOL_RATIO,
     get_active_asset_map,
     get_all_asset_map,
     ASSET_PROFILES,
@@ -22,23 +29,32 @@ from config import (
 )
 
 log = get_logger("signal_engine")
+NY_TZ = ZoneInfo("America/New_York")
 
 EARNINGS_BLACKOUT_DAYS = 3
 SHOCK_NEWS_THRESHOLD = -0.75
 SHOCK_VOL_RATIO = 2.5
 NEWS_LOOKBACK_DAYS = 7
+_EARNINGS_CACHE_TTL_SEC = 3600
 
 _FINBERT_CACHE: tuple | None = None
+_EARNINGS_CACHE: dict[str, tuple[float, int | None]] = {}
 
 
 def _get_finbert_pipeline():
     global _FINBERT_CACHE
     if _FINBERT_CACHE is None:
+        import torch
+        from transformers import AutoTokenizer, AutoModelForSequenceClassification
+
         log.info(f"FinBERT Finansal Duygu Modeli RAM'e Yükleniyor ({FINBERT_MODEL})")
         tokenizer = AutoTokenizer.from_pretrained(FINBERT_MODEL)
         model = AutoModelForSequenceClassification.from_pretrained(FINBERT_MODEL)
         model.eval()
-        _FINBERT_CACHE = (tokenizer, model)
+        id2label = {int(k): str(v).lower() for k, v in getattr(model.config, "id2label", {}).items()}
+        pos_idx = next((idx for idx, lbl in id2label.items() if "pos" in lbl), 0)
+        neg_idx = next((idx for idx, lbl in id2label.items() if "neg" in lbl), 1)
+        _FINBERT_CACHE = (tokenizer, model, torch, pos_idx, neg_idx)
     return _FINBERT_CACHE
 
 
@@ -134,10 +150,10 @@ def compute_technical_and_risk(df: pl.DataFrame, symbols: list[str], qqq_ret_20d
 def compute_finbert_sentiment(symbols: list[str], lookback_days: int = NEWS_LOOKBACK_DAYS) -> dict[str, tuple[float, float, int]]:
     """
     Sadece DB'de finbert_score IS NULL olan yeni haberleri skorlar ve DB'ye yazar;
-    daha once skorlanmis haberleri dogrudan DB onbelleginden okur.
+    daha once skorlanmis haberleri dogrudan DB onbelleginden okur ve zaman sonumlemeli agirlik uygular.
     """
     query = """
-        SELECT id, symbol, title, content, finbert_score::float
+        SELECT id, symbol, title, content, finbert_score::float, COALESCE(published_at, created_at) AS pub_ts
         FROM market_news
         WHERE COALESCE(published_at, created_at) >= NOW() - (%s * INTERVAL '1 day')
         ORDER BY COALESCE(published_at, created_at) DESC;
@@ -147,26 +163,39 @@ def compute_finbert_sentiment(symbols: list[str], lookback_days: int = NEWS_LOOK
             cur.execute(query, (lookback_days,))
             rows = cur.fetchall()
 
-    scores_by_symbol: dict[str, list[float]] = {s: [] for s in symbols}
+    weighted_by_symbol: dict[str, list[tuple[float, float]]] = {s: [] for s in symbols}
     to_update: list[tuple[float, int]] = []
+    now_utc = datetime.now(timezone.utc)
+    half_life = max(0.5, FINBERT_HALF_LIFE_DAYS)
 
-    unscored_rows = [r for r in rows if r[1] in scores_by_symbol and r[4] is None]
-    tokenizer, model = _get_finbert_pipeline() if unscored_rows else (None, None)
+    unscored_rows = [r for r in rows if r[1] in weighted_by_symbol and r[4] is None]
+    if unscored_rows:
+        tokenizer, model, torch, pos_idx, neg_idx = _get_finbert_pipeline()
+    else:
+        tokenizer = model = torch = None
+        pos_idx, neg_idx = 0, 1
 
-    for news_id, symbol, title, content, cached_score in rows:
-        if symbol not in scores_by_symbol:
+    for news_id, symbol, title, content, cached_score, pub_ts in rows:
+        if symbol not in weighted_by_symbol:
             continue
         if cached_score is not None:
-            scores_by_symbol[symbol].append(float(cached_score))
+            net_score = float(cached_score)
         else:
             text = f"{title}. {content}"[:512]
             inputs = tokenizer(text, return_tensors="pt", truncation=True, max_length=256)
             with torch.no_grad():
                 logits = model(**inputs).logits
                 probs = torch.softmax(logits, dim=-1).squeeze().tolist()
-            net_score = round(float(probs[0] - probs[1]), 3)
-            scores_by_symbol[symbol].append(net_score)
+            net_score = round(float(probs[pos_idx] - probs[neg_idx]), 3)
             to_update.append((net_score, news_id))
+
+        if isinstance(pub_ts, datetime):
+            ts_utc = pub_ts if pub_ts.tzinfo else pub_ts.replace(tzinfo=timezone.utc)
+            age_days = max(0.0, (now_utc - ts_utc).total_seconds() / 86400.0)
+        else:
+            age_days = 0.0
+        weight = math.pow(0.5, age_days / half_life)
+        weighted_by_symbol[symbol].append((net_score, weight))
 
     if to_update:
         with get_db_connection() as conn:
@@ -175,10 +204,16 @@ def compute_finbert_sentiment(symbols: list[str], lookback_days: int = NEWS_LOOK
             conn.commit()
         log.info(f"FinBERT önbellek güncellendi: {len(to_update)} yeni haber skorlandı.")
 
-    return {
-        sym: (round(sum(vals) / len(vals), 3), round(min(vals), 3), len(vals)) if vals else (0.0, 0.0, 0)
-        for sym, vals in scores_by_symbol.items()
-    }
+    result: dict[str, tuple[float, float, int]] = {}
+    for sym, pairs in weighted_by_symbol.items():
+        if not pairs:
+            result[sym] = (0.0, 0.0, 0)
+            continue
+        total_w = sum(w for _, w in pairs)
+        avg_w = sum(s * w for s, w in pairs) / total_w if total_w > 0 else 0.0
+        min_s = min(s for s, _ in pairs)
+        result[sym] = (round(avg_w, 3), round(min_s, 3), len(pairs))
+    return result
 
 
 def evaluate_signal_outcomes() -> int:
@@ -232,23 +267,86 @@ def evaluate_signal_outcomes() -> int:
     return updated
 
 
-def get_days_to_earnings(symbol: str, asset_type: str) -> int | None:
+def _read_db_earnings_cache(symbol: str) -> tuple[bool, int | None]:
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT next_earnings_date
+                    FROM earnings_calendar
+                    WHERE symbol = %s AND fetched_at >= NOW() - INTERVAL '24 hours';
+                    """,
+                    (symbol,),
+                )
+                row = cur.fetchone()
+        if not row:
+            return False, None
+        edate = row[0]
+        if edate is None:
+            return True, None
+        today_ny = datetime.now(NY_TZ).date()
+        diff = (edate - today_ny).days
+        return True, (diff if diff >= 0 else None)
+    except Exception:
+        return False, None
+
+
+def _write_db_earnings_cache(symbol: str, next_edate: date | None) -> None:
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO earnings_calendar (symbol, next_earnings_date, fetched_at)
+                    VALUES (%s, %s, CURRENT_TIMESTAMP)
+                    ON CONFLICT (symbol) DO UPDATE SET
+                        next_earnings_date = EXCLUDED.next_earnings_date,
+                        fetched_at = CURRENT_TIMESTAMP;
+                    """,
+                    (symbol, next_edate),
+                )
+            conn.commit()
+    except Exception:
+        pass
+
+
+def get_days_to_earnings(symbol: str, asset_type: str, use_db_cache: bool = False) -> int | None:
     if asset_type != "STOCK":
         return None
+    now_mono = time.monotonic()
+    cached = _EARNINGS_CACHE.get(symbol)
+    if cached and (now_mono - cached[0]) < _EARNINGS_CACHE_TTL_SEC:
+        return cached[1]
+    if use_db_cache:
+        hit, db_val = _read_db_earnings_cache(symbol)
+        if hit:
+            _EARNINGS_CACHE[symbol] = (now_mono, db_val)
+            return db_val
     try:
         cal = yf.Ticker(symbol).calendar
         if not cal or "Earnings Date" not in cal:
+            _EARNINGS_CACHE[symbol] = (now_mono, None)
+            if use_db_cache:
+                _write_db_earnings_cache(symbol, None)
             return None
         edates = cal["Earnings Date"]
         if not edates:
+            _EARNINGS_CACHE[symbol] = (now_mono, None)
+            if use_db_cache:
+                _write_db_earnings_cache(symbol, None)
             return None
         next_edate = edates[0]
         if isinstance(next_edate, datetime):
             next_edate = next_edate.date()
         if isinstance(next_edate, date):
-            today = datetime.now(timezone.utc).date()
-            diff = (next_edate - today).days
-            return diff if diff >= 0 else None
+            today_ny = datetime.now(NY_TZ).date()
+            diff = (next_edate - today_ny).days
+            res = diff if diff >= 0 else None
+            _EARNINGS_CACHE[symbol] = (now_mono, res)
+            if use_db_cache:
+                _write_db_earnings_cache(symbol, next_edate)
+            return res
     except Exception as exc:
         log.warning(f"Bilanco tarihi alinamadi ({symbol}): {exc}")
         return None
@@ -288,16 +386,34 @@ def _score_factors(row: dict, asset_type: str, sentiment: float) -> tuple[float,
     else:
         reasons.append(f"Endekse paralel (RS: {rs_pct:+.1f}%)")
 
-    if vol_ratio >= 1.2:
-        score += 0.5 if score > 0 else -0.5
-        reasons.append(f"Güçlü hacim ({vol_ratio:.2f}x)")
+    price_diff = row.get("price_diff")
+    if price_diff is None and row.get("open") is not None:
+        price_diff = close - float(row["open"])
+
+    if vol_ratio >= STRONG_VOL_RATIO:
+        if price_diff is not None:
+            if price_diff > 0:
+                score += 0.5
+                reasons.append(f"Güçlü alıcı hacim ({vol_ratio:.2f}x)")
+            elif price_diff < 0:
+                score -= 0.5
+                reasons.append(f"Güçlü satıcı hacim ({vol_ratio:.2f}x)")
+            else:
+                reasons.append(f"Yatay yüksek hacim ({vol_ratio:.2f}x)")
+        else:
+            score += 0.5 if score > 0 else -0.5
+            reasons.append(f"Güçlü hacim ({vol_ratio:.2f}x)")
     else:
         reasons.append(f"Normal hacim ({vol_ratio:.2f}x)")
 
+    is_downtrend = sma20 is not None and sma50 is not None and close < sma20 < sma50
     if rsi is not None:
         if rsi < 35:
-            score += 1.0
-            reasons.append(f"RSI aşırı satım ({rsi:.1f})")
+            if not is_downtrend or sentiment > 0.25:
+                score += 1.0
+                reasons.append(f"RSI aşırı satım ({rsi:.1f})")
+            else:
+                reasons.append(f"RSI aşırı satım (düşüş trendi — tepki kilidi: {rsi:.1f})")
         elif rsi > 70:
             score -= 1.0
             reasons.append(f"RSI aşırı alım ({rsi:.1f})")
@@ -350,6 +466,9 @@ def generate_signal(
         hard_lock_reasons.append(f"Bilanço Koruması ({days_to_earnings} gün kaldı)")
     if news_shock:
         hard_lock_reasons.append(f"Haber Şoku Kilidi (7g Min FinBERT: {min_news_score:+.2f})")
+    adx = row.get("adx_14")
+    if adx is not None and float(adx) < ADX_MIN_TREND:
+        hard_lock_reasons.append(f"Zayıf Trend / Yatay Piyasa (ADX: {float(adx):.1f} < {ADX_MIN_TREND:.0f})")
     if vol_price_shock:
         hard_lock_reasons.append(f"Hacim/Fiyat Şoku ({vol_ratio:.1f}x hacim)")
 
@@ -365,25 +484,26 @@ def generate_signal(
     cash_based_shares = int(max(0.0, available_cash) // max(0.01, close))
     suggested_shares = min(risk_based_shares, cap_based_shares, cash_based_shares)
 
-    if suggested_shares <= 0 and score >= 0.75:
+    if suggested_shares <= 0 and score >= 1.5:
         hard_lock_reasons.append(f"Yetersiz Serbest Nakit (${available_cash:.2f})")
 
     if score >= 2.25:
         decision = "GÜÇLÜ AL" if not hard_lock_reasons else f"BEKLE (KİLİTLİ: {' + '.join(hard_lock_reasons)})"
-    elif score >= 0.75:
+    elif score >= 1.5:
         decision = "AL" if not hard_lock_reasons else f"BEKLE (KİLİTLİ: {' + '.join(hard_lock_reasons)})"
     else:
         decision = "GİRİŞ UYGUN DEĞİL (ZAYIF / NÖTR TREND)"
 
     risk_plan = {
         "asset_type": asset_type,
-        "bar_date": str(row.get("price_date") or date.today()),
+        "bar_date": str(row.get("price_date") or datetime.now(NY_TZ).date()),
         "max_hold": profile["max_hold_days"],
         "shock_active": shock_active,
         "days_to_earnings": days_to_earnings,
         "sma_50": round(row["sma_50"], 2) if row.get("sma_50") is not None else None,
         "sma_200": round(sma200, 2) if sma200 is not None else None,
         "rsi_14": round(row["rsi_14"], 1) if row.get("rsi_14") is not None else None,
+        "adx_14": round(row["adx_14"], 1) if row.get("adx_14") is not None else None,
         "atr": round(atr, 2),
         "stop_loss": round(stop_loss, 2),
         "partial_tp": round(partial_tp, 2),
@@ -415,7 +535,7 @@ def evaluate_held_position(
     shares = position["shares"]
     entry_date = position.get("entry_date")
     scaled_out = bool(position.get("scaled_out", False))
-    ref_date = as_of_date or datetime.now(timezone.utc).date()
+    ref_date = as_of_date or datetime.now(NY_TZ).date()
 
     days_held = 0
     if isinstance(entry_date, datetime):
@@ -453,7 +573,7 @@ def evaluate_held_position(
     elif close >= tp2_target:
         decision = "KÂR AL VE KAPAT (TP-2 ANA HEDEF GELDİ)"
     elif close >= tp1_target and not scaled_out:
-        trailing_sl = round(max(trailing_sl, entry_price * 1.003), 2)
+        trailing_sl = round(max(trailing_sl, entry_price * BREAKEVEN_BUFFER), 2)
         decision = "KISMİ KÂR AL (%50 SAT + STOP MALİYETE ÇEKİLDİ)"
     else:
         notes = []
@@ -470,7 +590,7 @@ def evaluate_held_position(
 
     risk_plan = {
         "asset_type": asset_type,
-        "bar_date": str(row.get("price_date") or date.today()),
+        "bar_date": str(row.get("price_date") or datetime.now(NY_TZ).date()),
         "shares": shares,
         "entry_price": round(entry_price, 2),
         "days_held": days_held,
@@ -483,6 +603,7 @@ def evaluate_held_position(
         "sma_50": round(row["sma_50"], 2) if row.get("sma_50") is not None else None,
         "sma_200": round(sma200, 2) if sma200 is not None else None,
         "rsi_14": round(row["rsi_14"], 1) if row.get("rsi_14") is not None else None,
+        "adx_14": round(row["adx_14"], 1) if row.get("adx_14") is not None else None,
         "atr": round(current_atr, 2),
         "stop_loss": trailing_sl,
         "partial_tp": round(tp1_target, 2),
@@ -497,7 +618,13 @@ def load_daily_realized_pnl() -> float:
     try:
         with get_db_connection() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT COALESCE(SUM(realized_pnl), 0) FROM trades WHERE closed_at >= NOW() - INTERVAL '24 hours';")
+                cur.execute(
+                    """
+                    SELECT COALESCE(SUM(realized_pnl), 0)
+                    FROM trades
+                    WHERE (closed_at AT TIME ZONE 'America/New_York')::date = (CURRENT_TIMESTAMP AT TIME ZONE 'America/New_York')::date;
+                    """
+                )
                 val = cur.fetchone()
                 return float(val[0]) if val else 0.0
     except Exception as exc:
@@ -536,13 +663,95 @@ def _update_position_trailing_state(symbol: str, stop_loss: float, tp1: float, t
         log.error(f"{symbol} trailing stop state DB'ye yazılamadı: {exc}")
 
 
-def persist_signal(symbol: str, decision: str, score: float, close: float, risk: dict, sentiment: float, bar_date=None) -> None:
+def load_peak_equity(base_capital: float = PORTFOLIO_CAPITAL) -> float:
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT COALESCE(MAX(peak_equity), 0)::float FROM equity_snapshots;")
+                val = cur.fetchone()
+                return max(base_capital, float(val[0]) if val else 0.0)
+    except Exception as exc:
+        log.warning(f"Peak equity okunamadi, base_capital kullaniliyor: {exc}")
+        return base_capital
+
+
+def save_equity_snapshot(
+    snapshot_date: date,
+    effective_capital: float,
+    mtm_equity: float,
+    unrealized_pnl: float,
+    realized_pnl: float,
+    open_positions: int,
+    peak_equity: float,
+) -> None:
+    dd_pct = round(((mtm_equity - peak_equity) / peak_equity) * 100.0, 4) if peak_equity > 0 else 0.0
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO equity_snapshots
+                        (snapshot_date, effective_capital, mtm_equity, unrealized_pnl, realized_pnl, open_positions, peak_equity, drawdown_pct)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (snapshot_date) DO UPDATE SET
+                        effective_capital = EXCLUDED.effective_capital,
+                        mtm_equity = EXCLUDED.mtm_equity,
+                        unrealized_pnl = EXCLUDED.unrealized_pnl,
+                        realized_pnl = EXCLUDED.realized_pnl,
+                        open_positions = EXCLUDED.open_positions,
+                        peak_equity = GREATEST(equity_snapshots.peak_equity, EXCLUDED.peak_equity),
+                        drawdown_pct = EXCLUDED.drawdown_pct;
+                    """,
+                    (snapshot_date, effective_capital, mtm_equity, unrealized_pnl, realized_pnl, open_positions, peak_equity, dd_pct),
+                )
+            conn.commit()
+    except Exception as exc:
+        log.error(f"Equity snapshot DB'ye yazilamadi: {exc}")
+
+
+def classify_decision(decision: str) -> tuple[str, list[str]]:
+    clean = decision.replace("[PORTFÖY] ", "").strip()
+    if clean.startswith("GÜÇLÜ AL"):
+        return "STRONG_BUY", []
+    if clean.startswith("AL"):
+        return "BUY", []
+    if clean.startswith("BEKLE (KİLİTLİ:"):
+        inner = clean[len("BEKLE (KİLİTLİ:"):].strip()
+        if inner.endswith(")"):
+            inner = inner[:-1].strip()
+        locks = [part.strip() for part in inner.split(" + ") if part.strip()]
+        return "LOCKED", locks
+    if clean.startswith("TUT"):
+        return "HOLD", []
+    if clean.startswith("KISMİ KÂR AL"):
+        return "PARTIAL_EXIT", []
+    if clean.startswith("POZİSYONU KAPAT") or clean.startswith("KÂR AL VE KAPAT"):
+        return "EXIT", []
+    return "NEUTRAL", []
+
+
+def persist_signal(
+    symbol: str,
+    decision: str,
+    score: float,
+    close: float,
+    risk: dict,
+    sentiment: float,
+    bar_date=None,
+    asset_type: str | None = None,
+    reasons: list[str] | None = None,
+) -> None:
+    decision_code, lock_reasons = classify_decision(decision)
+    resolved_type = asset_type or risk.get("asset_type")
     query = """
-        INSERT INTO signal_history (symbol, signal_date, decision, confidence_score, close_price, stop_loss, take_profit, finbert_score)
+        INSERT INTO signal_history
+            (symbol, signal_date, decision, confidence_score, close_price, stop_loss, take_profit, finbert_score,
+             asset_type, decision_code, lock_reasons, reasons, risk_plan)
         VALUES (
             %s,
             COALESCE(%s, (SELECT MAX(price_date) FROM market_prices)),
-            %s, %s, %s, %s, %s, %s
+            %s, %s, %s, %s, %s, %s,
+            %s, %s, %s::jsonb, %s::jsonb, %s::jsonb
         )
         ON CONFLICT (symbol, signal_date)
         DO UPDATE SET
@@ -551,15 +760,54 @@ def persist_signal(symbol: str, decision: str, score: float, close: float, risk:
             close_price = EXCLUDED.close_price,
             stop_loss = EXCLUDED.stop_loss,
             take_profit = EXCLUDED.take_profit,
-            finbert_score = EXCLUDED.finbert_score;
+            finbert_score = EXCLUDED.finbert_score,
+            asset_type = EXCLUDED.asset_type,
+            decision_code = EXCLUDED.decision_code,
+            lock_reasons = EXCLUDED.lock_reasons,
+            reasons = EXCLUDED.reasons,
+            risk_plan = EXCLUDED.risk_plan;
     """
     with get_db_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(query, (symbol, bar_date, decision[:250], score, close, risk["stop_loss"], risk["take_profit"], sentiment))
+            cur.execute(
+                query,
+                (
+                    symbol,
+                    bar_date,
+                    decision[:250],
+                    score,
+                    close,
+                    risk["stop_loss"],
+                    risk["take_profit"],
+                    sentiment,
+                    resolved_type,
+                    decision_code,
+                    json.dumps(lock_reasons, ensure_ascii=False),
+                    json.dumps(reasons or [], ensure_ascii=False),
+                    json.dumps(risk, ensure_ascii=False),
+                ),
+            )
         conn.commit()
 
 
-def run_analysis(persist: bool = True) -> dict:
+def check_bar_freshness(bar_date: date | None, benchmark_date: date | None, now_ny: datetime | None = None) -> tuple[bool, str]:
+    """Fiyat barinin bayat olup olmadigini kontrol eder. Donus: (bayat_mi, sebep)."""
+    if bar_date is None:
+        return True, "Bayat Veri Kilidi (Fiyat tarihi yok)"
+    today_ny = (now_ny or datetime.now(NY_TZ)).date()
+    age_days = (today_ny - bar_date).days
+    if age_days > STALE_DATA_MAX_DAYS:
+        return True, f"Bayat Veri Kilidi (Son bar {bar_date}, {age_days}g eski)"
+    if benchmark_date is not None and bar_date < benchmark_date:
+        lag_days = (benchmark_date - bar_date).days
+        if lag_days > 2:
+            return True, f"Bayat Veri Kilidi ({bar_date} < {benchmark_date})"
+    return False, ""
+
+
+def run_analysis(persist: bool = True, check_stale: bool | None = None) -> dict:
+    if check_stale is None:
+        check_stale = persist
     active_map = get_active_asset_map()
     all_asset_map = get_all_asset_map()
     positions = load_portfolio_positions()
@@ -571,6 +819,8 @@ def run_analysis(persist: bool = True) -> dict:
     available_cash = round(max(0.0, effective_capital - invested_cost), 2)
 
     prices_df = load_prices_df()
+    qqq_rows = prices_df.filter(pl.col("symbol") == BENCHMARK_SYMBOL)
+    qqq_last_date = qqq_rows["price_date"].max() if not qqq_rows.is_empty() else None
     is_macro_bull, qqq_close, qqq_sma200, qqq_ret_20d = get_benchmark_metrics(prices_df)
     tech_df = compute_technical_and_risk(prices_df, all_symbols, qqq_ret_20d)
     sentiment_map = compute_finbert_sentiment(all_symbols)
@@ -578,6 +828,11 @@ def run_analysis(persist: bool = True) -> dict:
 
     held_results = []
     warnings = []
+    if check_stale and qqq_last_date is not None:
+        qqq_stale, qqq_stale_msg = check_bar_freshness(qqq_last_date, qqq_last_date)
+        if qqq_stale:
+            warnings.append(f"Benchmark {BENCHMARK_SYMBOL} verisi bayat: {qqq_stale_msg}")
+
     for sym in sorted(positions.keys()):
         if sym not in rows_by_sym:
             msg = f"Acik pozisyon {sym} icin fiyat verisi bulunamadi, degerlendirme atlandi."
@@ -587,17 +842,23 @@ def run_analysis(persist: bool = True) -> dict:
         row = rows_by_sym[sym]
         atype = all_asset_map.get(sym, "STOCK")
         sent_score, min_sent, _ = sentiment_map.get(sym, (0.0, 0.0, 0))
-        earnings_days = get_days_to_earnings(sym, atype)
+        earnings_days = get_days_to_earnings(sym, atype, use_db_cache=persist) if persist else get_days_to_earnings(sym, atype)
         decision, total_score, reasons, risk = evaluate_held_position(
             row, positions[sym], atype, sent_score, min_news_score=min_sent, days_to_earnings=earnings_days
         )
         if persist:
             _update_position_trailing_state(sym, risk["stop_loss"], risk["partial_tp"], risk["take_profit"])
-            persist_signal(sym, f"[PORTFÖY] {decision}", total_score, row["close"], risk, sent_score, bar_date=row.get("price_date"))
+            persist_signal(
+                sym, f"[PORTFÖY] {decision}", total_score, row["close"], risk, sent_score,
+                bar_date=row.get("price_date"), asset_type=atype, reasons=reasons,
+            )
+        dec_code, lock_reasons = classify_decision(decision)
         held_results.append({
             "symbol": sym,
             "asset_type": atype,
             "decision": decision,
+            "decision_code": dec_code,
+            "lock_reasons": lock_reasons,
             "score": total_score,
             "close": round(row["close"], 2),
             "sentiment": sent_score,
@@ -605,15 +866,23 @@ def run_analysis(persist: bool = True) -> dict:
             "risk": risk,
         })
 
-    radar_results = []
-    unrealized_pnl = sum((float(rows_by_sym[s]['close']) - p['entry_price']) * p['shares'] for s, p in positions.items() if s in rows_by_sym)
+    radar_candidates = []
+    unrealized_pnl = round(sum((float(rows_by_sym[s]['close']) - p['entry_price']) * p['shares'] for s, p in positions.items() if s in rows_by_sym), 2)
     mtm_equity = round(effective_capital + unrealized_pnl, 2)
-    cb_active, cb_reason = evaluate_circuit_breaker(mtm_equity, load_daily_realized_pnl(), peak_capital=max(PORTFOLIO_CAPITAL, effective_capital))
+    prev_peak = load_peak_equity(PORTFOLIO_CAPITAL) if persist else PORTFOLIO_CAPITAL
+    peak_equity = round(max(prev_peak, effective_capital, mtm_equity), 2)
+    drawdown_pct = round(((mtm_equity - peak_equity) / peak_equity) * 100.0, 2) if peak_equity > 0 else 0.0
+    cb_active, cb_reason = evaluate_circuit_breaker(mtm_equity, load_daily_realized_pnl(), peak_capital=peak_equity)
+    if persist:
+        snap_date = qqq_last_date or datetime.now(NY_TZ).date()
+        save_equity_snapshot(snap_date, effective_capital, mtm_equity, unrealized_pnl, realized_pnl, len(positions), peak_equity)
     open_count = len(positions)
     group_counts: dict[str, int] = {}
     for p_sym in positions:
         g = all_asset_map.get(p_sym, 'STOCK')
         group_counts[g] = group_counts.get(g, 0) + 1
+
+    # 1. Tum radar sembollerini skorla (alfabetik yerine guven skoruna gore onceliklendirmek icin)
     for sym in [s for s in sorted(active_map.keys()) if s not in positions]:
         if sym not in rows_by_sym:
             msg = f"Izleme listesi sembolu {sym} icin fiyat verisi bulunamadi, analiz atlandi."
@@ -623,7 +892,7 @@ def run_analysis(persist: bool = True) -> dict:
         row = rows_by_sym[sym]
         atype = active_map.get(sym, "STOCK")
         sent_score, min_sent, _ = sentiment_map.get(sym, (0.0, 0.0, 0))
-        earnings_days = get_days_to_earnings(sym, atype)
+        earnings_days = get_days_to_earnings(sym, atype, use_db_cache=persist) if persist else get_days_to_earnings(sym, atype)
         decision, total_score, reasons, risk = generate_signal(
             row,
             atype,
@@ -632,28 +901,88 @@ def run_analysis(persist: bool = True) -> dict:
             min_news_score=min_sent,
             days_to_earnings=earnings_days,
             available_cash=available_cash,
-            open_positions_count=len(positions),
+            open_positions_count=open_count,
             effective_capital=effective_capital,
         )
-        if decision in ('AL', 'GÜÇLÜ AL'):
-            if cb_active:
-                decision = f'BEKLE (KİLİTLİ: {cb_reason})'
+        radar_candidates.append({
+            "symbol": sym,
+            "asset_type": atype,
+            "row": row,
+            "sent_score": sent_score,
+            "min_sent": min_sent,
+            "earnings_days": earnings_days,
+            "decision": decision,
+            "score": total_score,
+            "reasons": reasons,
+            "risk": risk,
+        })
+
+    # 2. En yuksek guven skorlu AL / GUCLU AL adaylarina sermaye ve slot onceligi ver
+    radar_candidates.sort(
+        key=lambda c: (
+            0 if c["decision"] in ("GÜÇLÜ AL", "AL") else 1,
+            -c["score"],
+            -c["sent_score"],
+            c["symbol"],
+        )
+    )
+
+    radar_results = []
+    for cand in radar_candidates:
+        sym = cand["symbol"]
+        atype = cand["asset_type"]
+        row = cand["row"]
+        sent_score = cand["sent_score"]
+        decision = cand["decision"]
+        total_score = cand["score"]
+        reasons = cand["reasons"]
+        risk = cand["risk"]
+
+        stale_blocked, stale_reason = (
+            check_bar_freshness(row.get("price_date"), qqq_last_date) if check_stale else (False, "")
+        )
+
+        if decision in ("AL", "GÜÇLÜ AL"):
+            # Kalan nakit ve acik slotlarla lot planini guncelle
+            decision, total_score, reasons, risk = generate_signal(
+                row,
+                atype,
+                sent_score,
+                is_macro_bull,
+                min_news_score=cand["min_sent"],
+                days_to_earnings=cand["earnings_days"],
+                available_cash=available_cash,
+                open_positions_count=open_count,
+                effective_capital=effective_capital,
+            )
+            if stale_blocked:
+                decision = f"BEKLE (KİLİTLİ: {stale_reason})"
+            elif cb_active:
+                decision = f"BEKLE (KİLİTLİ: {cb_reason})"
             elif group_counts.get(atype, 0) >= MAX_SAME_GROUP_POSITIONS:
-                decision = f'BEKLE (KİLİTLİ: {atype} Grup Limiti Dolu {group_counts[atype]}/{MAX_SAME_GROUP_POSITIONS})'
+                decision = f"BEKLE (KİLİTLİ: {atype} Grup Limiti Dolu {group_counts[atype]}/{MAX_SAME_GROUP_POSITIONS})"
             elif open_count >= MAX_OPEN_POSITIONS:
-                decision = f'BEKLE (KİLİTLİ: Maksimum pozisyon {open_count}/{MAX_OPEN_POSITIONS})'
-            else:
-                available_cash = max(0.0, round(available_cash - risk['position_usd'], 2))
+                decision = f"BEKLE (KİLİTLİ: Maksimum pozisyon {open_count}/{MAX_OPEN_POSITIONS})"
+            elif decision in ("AL", "GÜÇLÜ AL"):
+                available_cash = max(0.0, round(available_cash - risk["position_usd"], 2))
                 open_count += 1
                 group_counts[atype] = group_counts.get(atype, 0) + 1
-            if decision.startswith('BEKLE'):
-                risk = {**risk, 'shares': 0, 'position_usd': 0.0}
+
+            if decision.startswith("BEKLE"):
+                risk = {**risk, "shares": 0, "position_usd": 0.0}
+
         if persist:
-            persist_signal(sym, decision, total_score, row["close"], risk, sent_score, bar_date=row.get("price_date"))
+            persist_signal(
+                sym, decision, total_score, row["close"], risk, sent_score,
+                bar_date=row.get("price_date"), asset_type=atype, reasons=reasons,
+            )
+        dec_code, lock_reasons = classify_decision(decision)
         radar_results.append({
             "symbol": sym,
             "asset_type": atype,
             "decision": decision,
+            "decision_code": dec_code,
+            "lock_reasons": lock_reasons,
             "score": total_score,
             "close": round(row["close"], 2),
             "sentiment": sent_score,
@@ -674,11 +1003,16 @@ def run_analysis(persist: bool = True) -> dict:
         "capital": {
             "base_capital": PORTFOLIO_CAPITAL,
             "realized_pnl": realized_pnl,
+            "unrealized_pnl": unrealized_pnl,
             "effective_capital": effective_capital,
+            "mtm_equity": mtm_equity,
+            "peak_equity": peak_equity,
+            "drawdown_pct": drawdown_pct,
             "invested_cost": invested_cost,
             "available_cash": available_cash,
             "open_positions": len(positions),
             "max_positions": MAX_OPEN_POSITIONS,
+            "circuit_breaker": {"active": cb_active, "reason": cb_reason},
         },
         "outcomes_updated": outcomes_updated,
         "portfolio": held_results,

@@ -1,6 +1,9 @@
-from sentence_transformers import SentenceTransformer
+from typing import TYPE_CHECKING
 from db import get_db_connection
 from config import EMBEDDING_MODEL
+
+if TYPE_CHECKING:
+    from sentence_transformers import SentenceTransformer
 
 
 def get_price_summary(symbol: str) -> dict | None:
@@ -40,7 +43,7 @@ def get_price_summary(symbol: str) -> dict | None:
     }
 
 
-def semantic_news_search(model: SentenceTransformer, question: str, symbol: str | None = None, top_k: int = 3) -> list[dict]:
+def semantic_news_search(model: "SentenceTransformer", question: str, symbol: str | None = None, top_k: int = 3) -> list[dict]:
     vec = model.encode(question, normalize_embeddings=True).tolist()
     vec_str = "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
 
@@ -81,8 +84,34 @@ def semantic_news_search(model: SentenceTransformer, question: str, symbol: str 
     ]
 
 
+_EMBED_MODEL = None
+
+
+def get_embedding_model() -> "SentenceTransformer":
+    global _EMBED_MODEL
+    if _EMBED_MODEL is None:
+        from sentence_transformers import SentenceTransformer
+
+        _EMBED_MODEL = SentenceTransformer(EMBEDDING_MODEL)
+    return _EMBED_MODEL
+
+
+def query_financial_rag(question: str, symbol: str | None = None, top_k: int = 3) -> dict:
+    """FastAPI ve CLI tarafindan cagrilabilen yapilandirilmis RAG sorgu servisi."""
+    clean_sym = symbol.strip().upper() if symbol and symbol.strip() else None
+    model = get_embedding_model()
+    price_summary = get_price_summary(clean_sym) if clean_sym else None
+    news_hits = semantic_news_search(model, question.strip(), symbol=clean_sym, top_k=top_k)
+    return {
+        "question": question.strip(),
+        "symbol": clean_sym,
+        "price_summary": price_summary,
+        "news": news_hits,
+    }
+
+
 def main():
-    model = SentenceTransformer(EMBEDDING_MODEL)
+    model = get_embedding_model()
     print("\n--- Hibrit Finansal RAG Sorgu Motoru Hazır (Çıkmak için 'q') ---")
 
     while True:

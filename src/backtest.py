@@ -7,6 +7,7 @@ from config import (
     get_active_asset_map,
     ASSET_PROFILES,
     BENCHMARK_SYMBOL,
+    BREAKEVEN_BUFFER,
     PORTFOLIO_CAPITAL,
     RISK_PER_TRADE,
     MAX_POSITION_PCT,
@@ -106,7 +107,7 @@ def _advance_position(pos: dict, r: dict, dt: date, asset_type: str):
         pos["realized_partial"] += proceeds - (sell_shares * pos["entry_price"])
         pos["shares"] -= sell_shares
         pos["scaled_out"] = True
-        pos["stop_loss"] = max(pos["stop_loss"], pos["entry_price"] * 1.002)
+        pos["stop_loss"] = max(pos["stop_loss"], pos["entry_price"] * BREAKEVEN_BUFFER)
         cash_delta += proceeds
 
     # 2. Gun ici koruyucu stop (onceki kapanista kalici hale gelen trailing stop)
@@ -251,7 +252,7 @@ def _prepare_all_symbols(raw_df: pl.DataFrame, asset_map: dict[str, str]) -> tup
 def run_portfolio_simulation(prepared: dict[str, list[dict]], asset_map: dict[str, str]) -> dict:
     """
     Ortak kasali coklu-sembol simulasyon. Canli run_analysis ile ayni kurallar:
-    MAX_OPEN_POSITIONS, grup limiti, alfabetik sirayla ilk gelen alir, serbest nakit dusulerek ilerler.
+    MAX_OPEN_POSITIONS, grup limiti, en yuksek guven skoruna gore oncelik, serbest nakit dusulerek ilerler.
     """
     date_lookup = {sym: {r["price_date"]: r for r in rows} for sym, rows in prepared.items()}
     all_dates = sorted({d for m in date_lookup.values() for d in m})
@@ -304,7 +305,7 @@ def run_portfolio_simulation(prepared: dict[str, list[dict]], asset_map: dict[st
             if r is not None:
                 last_close[sym] = float(r["close"])
 
-        # 3. Kapanista yeni giris sinyalleri (canli radar mantigi)
+        # 3. Kapanista yeni giris sinyalleri (canli radar mantigi: yuksek skora oncelik)
         equity = _equity()
         open_count = len(positions)
         group_counts: dict[str, int] = {}
@@ -313,6 +314,7 @@ def run_portfolio_simulation(prepared: dict[str, list[dict]], asset_map: dict[st
             group_counts[g] = group_counts.get(g, 0) + 1
         avail = cash
 
+        candidates = []
         for sym in symbols:
             if sym in positions:
                 continue
@@ -320,6 +322,21 @@ def run_portfolio_simulation(prepared: dict[str, list[dict]], asset_map: dict[st
             if r is None or r.get("atr_14") is None:
                 continue
             atype = asset_map.get(sym, "STOCK")
+            decision, score, _, _ = generate_signal(
+                r, atype, 0.0, _macro_bull(r),
+                min_news_score=0.0,
+                days_to_earnings=None,
+                available_cash=avail,
+                open_positions_count=open_count,
+                effective_capital=equity,
+            )
+            if decision in ENTRY_DECISIONS:
+                candidates.append((score, sym, atype, r))
+
+        candidates.sort(key=lambda item: (-item[0], item[1]))
+        for _, sym, atype, r in candidates:
+            if open_count >= MAX_OPEN_POSITIONS or group_counts.get(atype, 0) >= MAX_SAME_GROUP_POSITIONS:
+                continue
             decision, _, _, risk = generate_signal(
                 r, atype, 0.0, _macro_bull(r),
                 min_news_score=0.0,
@@ -328,7 +345,7 @@ def run_portfolio_simulation(prepared: dict[str, list[dict]], asset_map: dict[st
                 open_positions_count=open_count,
                 effective_capital=equity,
             )
-            if decision in ENTRY_DECISIONS and group_counts.get(atype, 0) < MAX_SAME_GROUP_POSITIONS:
+            if decision in ENTRY_DECISIONS:
                 pending_entries[sym] = {"atr": float(r["atr_14"])}
                 avail = max(0.0, avail - risk["position_usd"])
                 open_count += 1

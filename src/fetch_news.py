@@ -1,10 +1,13 @@
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 import yfinance as yf
-from sentence_transformers import SentenceTransformer
 from db import get_db_connection
 from fetch_prices import get_target_symbols
 from config import EMBEDDING_MODEL, BENCHMARK_SYMBOL
 from logger import get_logger
+
+if TYPE_CHECKING:
+    from sentence_transformers import SentenceTransformer
 
 log = get_logger("fetch_news")
 
@@ -18,7 +21,7 @@ def _get_existing_urls(urls: list[str]) -> set[str]:
             return {row[0] for row in cur.fetchall()}
 
 
-def fetch_news_for_symbol(symbol: str, model: SentenceTransformer) -> int:
+def fetch_news_for_symbol(symbol: str, model: "SentenceTransformer") -> int:
     ticker = yf.Ticker(symbol)
     raw_news = ticker.news or []
     if not raw_news:
@@ -73,6 +76,8 @@ def fetch_news_for_symbol(symbol: str, model: SentenceTransformer) -> int:
 
 
 def main() -> int:
+    from sentence_transformers import SentenceTransformer
+
     log.info("Haber & Vektor ETL Boru Hatti Baslatildi (content kolonu + ::vector + Pre-Embed Dedupe)")
     model = SentenceTransformer(EMBEDDING_MODEL)
     symbols = [s for s in get_target_symbols() if s != BENCHMARK_SYMBOL]

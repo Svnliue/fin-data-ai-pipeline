@@ -62,8 +62,15 @@ def _split_prepared(prepared: dict[str, list[dict]], ratio: float = 0.70):
     return train_map, test_map
 
 
-def _patch_entry_rules(disable_vol: bool = False, min_rs_pct: float | None = None):
+def _patch_entry_rules(
+    disable_vol: bool = False,
+    min_rs_pct: float | None = None,
+    min_adx: float | None = None,
+    min_buy_score: float | None = None,
+    max_entry_rsi: float | None = None,
+):
     orig_score_factors = signal_engine._score_factors
+    orig_generate_signal = signal_engine.generate_signal
 
     def patched_score_factors(row: dict, asset_type: str, sentiment: float):
         modified = dict(row)
@@ -75,10 +82,28 @@ def _patch_entry_rules(disable_vol: bool = False, min_rs_pct: float | None = Non
             modified["vol_ratio"] = 1.0
         return orig_score_factors(modified, asset_type, sentiment)
 
+    def patched_generate_signal(*args, **kwargs):
+        decision, score, reasons, risk = orig_generate_signal(*args, **kwargs)
+        row = args[0] if args else kwargs.get("row", {})
+        if decision in ("AL", "GÜÇLÜ AL"):
+            adx = row.get("adx_14")
+            rsi = row.get("rsi_14")
+            if min_buy_score is not None and score < min_buy_score:
+                decision = f"BEKLE (KİLİTLİ: Skor < {min_buy_score})"
+            elif min_adx is not None and (adx is None or float(adx) < min_adx):
+                decision = f"BEKLE (KİLİTLİ: ADX < {min_adx})"
+            elif max_entry_rsi is not None and rsi is not None and float(rsi) >= max_entry_rsi:
+                decision = f"BEKLE (KİLİTLİ: RSI >= {max_entry_rsi})"
+        return decision, score, reasons, risk
+
     signal_engine._score_factors = patched_score_factors
+    signal_engine.generate_signal = patched_generate_signal
+    backtest.generate_signal = patched_generate_signal
 
     def restore():
         signal_engine._score_factors = orig_score_factors
+        signal_engine.generate_signal = orig_generate_signal
+        backtest.generate_signal = orig_generate_signal
 
     return restore
 
@@ -154,7 +179,10 @@ def main() -> None:
         ("Baseline (Mevcut)", {}),
         ("Hacim Skoru Kapali", {"disable_vol": True}),
         ("Siki RS >= 4.0%", {"min_rs_pct": 4.0}),
-        ("Hacim Kapali + RS >= 4.0%", {"disable_vol": True, "min_rs_pct": 4.0}),
+        ("Min Skor >= 1.50", {"min_buy_score": 1.5}),
+        ("ADX >= 20 Filtresi", {"min_adx": 20.0}),
+        ("ADX >= 20 + Skor >= 1.5", {"min_adx": 20.0, "min_buy_score": 1.5}),
+        ("RSI Tavan < 78 + ADX >= 20", {"min_adx": 20.0, "max_entry_rsi": 78.0}),
     ]
 
     print(f"\nSembol Sayisi: {len(asset_map)} ({', '.join(sorted(asset_map.keys()))})")
