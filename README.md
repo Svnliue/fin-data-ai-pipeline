@@ -1,4 +1,4 @@
-# Fin-Data AI Pipeline (Alpha Engine v4.9.18)
+# Fin-Data AI Pipeline (Alpha Engine v5.0.0)
 
 Çok varlıklı (**STOCK**, **COMMODITY**, **SECTOR_ETF**, **LEVERAGED**) kantitatif karar destek, portföy yönetim, finansal NLP duygu analizi ve rejim doğrulama boru hattı.
 
@@ -12,7 +12,7 @@
                                                             +------------+------------+
                                                                          |
     +-------------------+     +-----------------------+                  v
-    |  Telegram Bot     | <-- |  Alpha Engine v4.9.18  | <-- +-------------------------+
+    |  Telegram Bot     | <-- |  Alpha Engine v5.0.0  | <-- +-------------------------+
     |  & CLI Raporu     |     |  (Risk, Trailing SL,  |     |  ProsusAI/finbert       |
     +-------------------+     |   Forward-Test, OOS)  |     |  (DB Skor Önbelleği)    |
                               +-----------------------+     +-------------------------+
@@ -70,36 +70,61 @@ Bu proje **"kazandıran sistem" değil, riski kontrollü bir sinyal / karar dest
 
 ## Proje Dizin Yapısı
 
-    fin-data-ai-pipeline/
-    ├── docker/
-    │   └── init.sql                 # İlk kurulum veritabanı şeması ve pgvector uzantısı
-    ├── migrations/
-    │   ├── 001_portfolio_and_trades.sql
-    │   └── 002_news_score_and_outcomes.sql
-    ├── scripts/
-    │   ├── ablation.py              # Kural/filtre etki analizi betiği
-    │   └── walk_forward_and_exits.py# 70/30 OOS ve çıkış parametresi tarama betiği
-    ├── src/
-    │   ├── config.py                # Varlık profilleri, risk limitleri ve dinamik watchlist
-    │   ├── db.py                    # PostgreSQL bağlantı yöneticisi
-    │   ├── migrate.py               # Numaralı SQL migration uygulayıcı
-    │   ├── indicators.py            # Ortak teknik indikatörler (SMA, RSI, ATR, RS vs QQQ)
-    │   ├── fetch_prices.py          # 5Y OHLCV fiyat ETL ve bayat veri kontrolü
-    │   ├── fetch_news.py            # Haber çekme, URL deduplication ve vektörleştirme
-    │   ├── signal_engine.py         # FinBERT skor önbelleği, karar motoru ve forward-test
-    │   ├── backtest.py              # Next-open + slippage iki dönemli rejim doğrulama
-    │   ├── portfolio_cli.py         # Portföy alım/satım, trailing stop ve trades defteri
-    │   ├── watchlist_cli.py         # İzleme listesi ve varlık tipi yönetimi
-    │   ├── notifier.py              # Telegram bildirim modülü
-    │   ├── pipeline_runner.py       # Uçtan uca ana boru hattı orkestratörü
-    │   └── scheduler.py             # NYSE tatil duyarlı otonom zamanlayıcı
-    ├── tests/
-    │   └── test_engine.py           # Birim ve entegrasyon test paketi (41 test)
-    ├── .dockerignore
-    ├── .env.example
-    ├── docker-compose.yml
-    ├── requirements.txt
-    └── README.md
+```text
+fin-data-ai-pipeline/
+├── docker/
+│   └── init.sql
+├── migrations/
+│   ├── 001_portfolio_and_trades.sql
+│   ├── 002_news_score_and_outcomes.sql
+│   ├── 003_v5_readiness.sql
+│   └── 004_app_state.sql
+├── scripts/
+│   ├── ablation.py
+│   ├── regime_research.py
+│   ├── signal_report.py
+│   └── walk_forward_and_exits.py
+├── src/
+│   ├── api/
+│   │   ├── app.py
+│   │   ├── jobs.py
+│   │   ├── routes.py
+│   │   ├── schemas.py
+│   │   ├── security.py
+│   │   ├── settings.py
+│   │   └── services.py
+│   ├── backtest.py
+│   ├── config.py
+│   ├── db.py
+│   ├── fetch_news.py
+│   ├── fetch_prices.py
+│   ├── indicators.py
+│   ├── logger.py
+│   ├── migrate.py
+│   ├── notifier.py
+│   ├── pipeline_lock.py
+│   ├── pipeline_runner.py
+│   ├── portfolio_cli.py
+│   ├── rag_query.py
+│   ├── scheduler.py
+│   ├── signal_engine.py
+│   └── watchlist_cli.py
+├── tests/
+│   ├── test_api_routes.py
+│   ├── test_api_services.py
+│   ├── test_engine.py
+│   └── test_regime_research.py
+├── .dockerignore
+├── .env.example
+├── .gitignore
+├── Dockerfile
+├── LICENSE
+├── README.md
+├── docker-compose.yml
+├── requirements-dev.txt
+├── requirements.lock.txt
+└── requirements.txt
+```
 
 ## Kurulum ve Hızlı Başlangıç
 
@@ -138,3 +163,30 @@ Bu proje **"kazandıran sistem" değil, riski kontrollü bir sinyal / karar dest
 ## Doğrulama ve Testler
 
     pytest -v
+
+## REST API (FastAPI)
+
+```bash
+# 1) .env içine API_KEY ekle (en az 16 karakter):
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+
+# 2) Yerelde çalıştır
+pip install -r requirements-dev.txt
+cd src && uvicorn api.app:app --port 8000          # veya: PYTHONPATH=src uvicorn api.app:app
+
+# 3) Docker ile (db + api + scheduler)
+docker compose --profile app up -d --build
+```
+
+Tüm `/api/v1/*` uçları `X-API-Key` başlığı ister. Dokümantasyon: `http://127.0.0.1:8000/docs`. `/health` anahtarsızdır.
+
+```bash
+curl -H "X-API-Key: $API_KEY" http://127.0.0.1:8000/api/v1/status
+curl -H "X-API-Key: $API_KEY" "http://127.0.0.1:8000/api/v1/signals/latest?decision_code=BUY"
+curl -X POST -H "X-API-Key: $API_KEY" http://127.0.0.1:8000/api/v1/pipeline/run
+curl -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
+     -d '{"symbol":"NFLX"}' http://127.0.0.1:8000/api/v1/watchlist
+```
+
+Uçlar: `status`, `report/latest`, `signals/latest`, `signals/{sym}/history`, `forward-test`, `equity`, `trades`, `portfolio` (+ `positions` alım, `positions/{sym}/sell`), `watchlist` (GET/POST/PATCH/DELETE), `rag/query`, `pipeline/run|status`, `backtest/run|summary`.
+Bu araç karar desteğidir, yatırım tavsiyesi değildir.

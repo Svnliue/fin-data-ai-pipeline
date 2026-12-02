@@ -15,5 +15,34 @@ services:
       - fin_pgdata:/var/lib/postgresql/data
       - ./docker:/docker-entrypoint-initdb.d
 
+  api:
+    build: .
+    container_name: fin_api
+    profiles: ["app"]
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      POSTGRES_HOST: postgres_db
+      POSTGRES_PORT: "5432"
+    depends_on:
+      - postgres_db
+    ports:
+      - "127.0.0.1:8000:8000"
+    command: ["uvicorn", "api.app:app", "--host", "0.0.0.0", "--port", "8000"]
+
+  scheduler:
+    build: .
+    container_name: fin_scheduler
+    profiles: ["app"]
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      POSTGRES_HOST: postgres_db
+      POSTGRES_PORT: "5432"
+    depends_on:
+      - postgres_db
+
 volumes:
   fin_pgdata:

@@ -4,6 +4,7 @@ from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
 import schedule
 from pipeline_runner import run_full_pipeline
+from pipeline_lock import PipelineBusyError
 from config import SCHEDULE_TIME
 from logger import get_logger
 
@@ -78,6 +79,8 @@ def job() -> None:
     log.info(f"Zamanlanmis gorev tetiklendi (NY: {now_ny.strftime('%Y-%m-%d %H:%M %Z')})")
     try:
         run_full_pipeline(skip_fetch=False, notify=True)
+    except PipelineBusyError as exc:
+        log.info(f"Zamanlanmis gorev atlandi: {exc}")
     except Exception as exc:
         try:
             send_telegram_alert(f"Pipeline hatası: {exc}")

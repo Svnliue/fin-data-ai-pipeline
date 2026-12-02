@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS app_state (
+    state_key VARCHAR(64) PRIMARY KEY,
+    payload JSONB NOT NULL,
+    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);

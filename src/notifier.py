@@ -14,7 +14,7 @@ def format_report_message(report: dict) -> str:
 
     macro_status = "BOGA (SMA200 Ustu)" if macro.get("is_bull") else "AYI (SMA200 Alti)"
     lines = [
-        "ALPHA ENGINE v4.9.17 RAPORU",
+        "ALPHA ENGINE v5.0.0 RAPORU",
         f"Makro Rejim [QQQ]: ${macro.get('close', 0.0):.2f} vs SMA-200 ${macro.get('sma_200', 0.0):.2f} -> {macro_status}",
         (
             f"Sermaye: Efektif ${cap.get('effective_capital', 0.0):,.2f} "

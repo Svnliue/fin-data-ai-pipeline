@@ -11,10 +11,14 @@ from config import (
     MAX_OPEN_POSITIONS,
     get_all_asset_map,
 )
-from watchlist_cli import add_symbol
+from watchlist_cli import add_symbol, validate_symbol
 
 log = get_logger("portfolio_cli")
 NY_TZ = ZoneInfo("America/New_York")
+
+
+class PositionNotFoundError(LookupError):
+    """Portföyde istenen sembol için açık pozisyon yok."""
 
 
 def _get_latest_atr(symbol: str, fallback_price: float) -> float:
@@ -48,7 +52,7 @@ def _get_latest_atr(symbol: str, fallback_price: float) -> float:
     return round(fallback_price * 0.02, 4)
 
 
-def list_positions() -> list[dict]:
+def list_positions(verbose: bool = True) -> list[dict]:
     with get_db_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -65,17 +69,20 @@ def list_positions() -> list[dict]:
             )
             rows = cur.fetchall()
 
-    print("\n--- AÇIK PORTFÖY POZİSYONLARIM (ELİMDEKİ VARLIKLAR) ---")
+    if verbose:
+        print("\n--- AÇIK PORTFÖY POZİSYONLARIM (ELİMDEKİ VARLIKLAR) ---")
     result = []
     if not rows:
-        print("  Portföyde şu an açık pozisyon bulunmuyor (Tamamen Nakitte).")
+        if verbose:
+            print("  Portföyde şu an açık pozisyon bulunmuyor (Tamamen Nakitte).")
     else:
         for sym, shares, entry_px, i_atr, sl, tp1, tp2, scaled, edate, atype in rows:
             cost = shares * entry_px
-            print(
-                f"  {sym:<8} | {atype:<10} | Adet: {shares:<7.2f} | Maliyet: ${entry_px:<8.2f} | "
-                f"SL: ${sl:<8.2f} | TP1: ${tp1:<8.2f} | TP2: ${tp2:<8.2f} | KısmiSatış: {scaled} | Tarih: {edate}"
-            )
+            if verbose:
+                print(
+                    f"  {sym:<8} | {atype:<10} | Adet: {shares:<7.2f} | Maliyet: ${entry_px:<8.2f} | "
+                    f"SL: ${sl:<8.2f} | TP1: ${tp1:<8.2f} | TP2: ${tp2:<8.2f} | KısmiSatış: {scaled} | Tarih: {edate}"
+                )
             result.append({
                 "symbol": sym,
                 "asset_type": atype,
@@ -89,12 +96,13 @@ def list_positions() -> list[dict]:
                 "entry_date": str(edate),
                 "cost_usd": round(cost, 2),
             })
-    print("-" * 102)
+    if verbose:
+        print("-" * 102)
     return result
 
 
-def buy_position(symbol: str, shares: float, entry_price: float, entry_date_str: str | None = None) -> None:
-    sym = symbol.strip().upper()
+def buy_position(symbol: str, shares: float, entry_price: float, entry_date_str: str | None = None) -> dict:
+    sym = validate_symbol(symbol)
     if shares <= 0 or entry_price <= 0:
         raise ValueError("Adet ve alış fiyatı 0'dan büyük olmalıdır.")
 
@@ -128,6 +136,7 @@ def buy_position(symbol: str, shares: float, entry_price: float, entry_date_str:
             if sym not in open_rows and len(open_rows) >= MAX_OPEN_POSITIONS:
                 raise ValueError(f"Maksimum açık pozisyon limitine ({MAX_OPEN_POSITIONS}) ulaşıldı.")
 
+            action = "added" if sym in open_rows else "opened"
             if sym in open_rows:
                 old_shares, old_px, old_sl = open_rows[sym]
                 new_shares = old_shares + shares
@@ -146,6 +155,7 @@ def buy_position(symbol: str, shares: float, entry_price: float, entry_date_str:
                     """,
                     (new_shares, round(avg_px, 4), atr, new_sl, tp1, tp2, sym),
                 )
+                result_shares, result_px, result_sl = new_shares, round(avg_px, 4), new_sl
             else:
                 sl = round(max(0.01, entry_price - (profile["sl_atr"] * atr)), 4)
                 tp1 = round(entry_price + (profile["tp1_atr"] * atr), 4)
@@ -158,12 +168,28 @@ def buy_position(symbol: str, shares: float, entry_price: float, entry_date_str:
                     """,
                     (sym, shares, entry_price, atr, sl, tp1, tp2, entry_dt),
                 )
+                result_shares, result_px, result_sl = shares, entry_price, sl
         conn.commit()
     log.info(f"Portföy güncellendi: {sym} ({atype}) kaydedildi | Tarih: {entry_dt}")
+    return {
+        "action": action,
+        "symbol": sym,
+        "asset_type": atype,
+        "shares": result_shares,
+        "entry_price": result_px,
+        "stop_loss": result_sl,
+        "tp1": tp1,
+        "tp2": tp2,
+        "entry_date": str(entry_dt),
+    }
 
 
-def sell_position(symbol: str, shares: float | None = None, exit_price: float | None = None, reason: str = "MANUAL_SELL") -> None:
-    sym = symbol.strip().upper()
+def sell_position(symbol: str, shares: float | None = None, exit_price: float | None = None, reason: str = "MANUAL_SELL") -> dict:
+    sym = validate_symbol(symbol)
+    if shares is not None and shares <= 0:
+        raise ValueError("Satış adedi 0'dan büyük olmalıdır.")
+    if exit_price is not None and exit_price <= 0:
+        raise ValueError("Satış fiyatı 0'dan büyük olmalıdır.")
     with get_db_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -172,8 +198,7 @@ def sell_position(symbol: str, shares: float | None = None, exit_price: float | 
             )
             existing = cur.fetchone()
             if not existing:
-                print(f"[UYARI] Portföyde {sym} pozisyonu bulunamadı.")
-                return
+                raise PositionNotFoundError(f"Portföyde {sym} pozisyonu bulunamadı.")
             old_shares, entry_px, opened_at = existing
 
             if exit_price is None:
@@ -192,7 +217,8 @@ def sell_position(symbol: str, shares: float | None = None, exit_price: float | 
                 (sym, sold_shares, entry_px, exit_price, realized_pnl, reason, opened_at),
             )
 
-            if sold_shares >= old_shares:
+            closed_fully = sold_shares >= old_shares
+            if closed_fully:
                 cur.execute("DELETE FROM portfolio_positions WHERE symbol = %s;", (sym,))
                 log.info(f"{sym} pozisyonu kapatıldı | Realized PnL: ${realized_pnl:+.2f}")
             else:
@@ -207,6 +233,14 @@ def sell_position(symbol: str, shares: float | None = None, exit_price: float | 
                 )
                 log.info(f"{sym} kısmi satış ({sold_shares} adet) | Realized PnL: ${realized_pnl:+.2f} | Stop maliyete çekildi")
         conn.commit()
+    return {
+        "symbol": sym,
+        "sold_shares": sold_shares,
+        "remaining_shares": 0.0 if closed_fully else round(old_shares - sold_shares, 4),
+        "exit_price": exit_price,
+        "realized_pnl": realized_pnl,
+        "closed_fully": closed_fully,
+    }
 
 
 if __name__ == "__main__":
@@ -214,12 +248,18 @@ if __name__ == "__main__":
         list_positions()
     elif sys.argv[1] == "buy" and len(sys.argv) >= 5:
         edate_arg = sys.argv[5] if len(sys.argv) >= 6 else None
-        buy_position(sys.argv[2], float(sys.argv[3]), float(sys.argv[4]), edate_arg)
+        try:
+            buy_position(sys.argv[2], float(sys.argv[3]), float(sys.argv[4]), edate_arg)
+        except ValueError as exc:
+            print(f"[HATA] {exc}")
         list_positions()
     elif sys.argv[1] == "sell" and len(sys.argv) >= 3:
         qty = float(sys.argv[3]) if len(sys.argv) >= 4 else None
         px = float(sys.argv[4]) if len(sys.argv) >= 5 else None
-        sell_position(sys.argv[2], qty, px)
+        try:
+            sell_position(sys.argv[2], qty, px)
+        except (PositionNotFoundError, ValueError) as exc:
+            print(f"[UYARI] {exc}")
         list_positions()
     else:
         print("Kullanım: python src/portfolio_cli.py [list | buy <SEMBOL> <ADET> <ALIŞ_FİYATI> [YYYY-MM-DD] | sell <SEMBOL> [ADET] [SATIŞ_FİYATI]]")

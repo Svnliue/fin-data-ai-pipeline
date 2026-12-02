@@ -12,6 +12,8 @@ def run_migrations() -> None:
     sql_files = sorted(MIGRATIONS_DIR.glob("*.sql"))
     with get_db_connection() as conn:
         with conn.cursor() as cur:
+            # Ayni anda baslayan API/zamanlayici migration'lari siraya girsin (islem bitince kilit otomatik duser)
+            cur.execute("SELECT pg_advisory_xact_lock(%s);", (749052,))
             cur.execute(
                 """
                 CREATE TABLE IF NOT EXISTS schema_migrations (

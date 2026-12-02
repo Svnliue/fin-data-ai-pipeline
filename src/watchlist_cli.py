@@ -1,3 +1,4 @@
+import re
 import sys
 import yfinance as yf
 from db import get_db_connection
@@ -5,6 +6,8 @@ from logger import get_logger
 from config import ASSET_PROFILES
 
 log = get_logger("watchlist_cli")
+
+SYMBOL_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9.\-]{0,9}$")
 
 LEVERAGED_KEYWORDS = (
     "2X", "3X", "-2X", "-3X", "ULTRA", "ULTRAPRO",
@@ -45,15 +48,31 @@ def detect_asset_type(symbol: str) -> tuple[str, str]:
     return "STOCK", "Varsayılan Profil (STOCK)"
 
 
-def list_symbols() -> None:
+def validate_symbol(symbol: str) -> str:
+    """ABD sembolu bicimini dogrular (orn. AAPL, BRK-B, BF.B). Gecersizse ValueError."""
+    sym = (symbol or "").strip().upper()
+    if not SYMBOL_PATTERN.match(sym):
+        raise ValueError(f"Geçersiz sembol: {symbol!r}. Örnek: AAPL, BRK-B")
+    return sym
+
+
+def get_watchlist() -> list[dict]:
     with get_db_connection() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT symbol, asset_type, is_active, added_at::date FROM watchlist ORDER BY is_active DESC, symbol;")
             rows = cur.fetchall()
+    return [
+        {"symbol": sym, "asset_type": atype, "is_active": bool(active), "added_at": str(added)}
+        for sym, atype, active, added in rows
+    ]
+
+
+def list_symbols() -> None:
+    rows = get_watchlist()
     print("\n--- KULLANICI İZLEME LİSTESİ (WATCHLIST) ---")
-    for sym, atype, active, added in rows:
-        status = "AKTİF" if active else "PASİF"
-        print(f"  {sym:<8} | Tür: {atype:<11} | Durum: {status:<6} | Eklenme: {added}")
+    for item in rows:
+        status = "AKTİF" if item["is_active"] else "PASİF"
+        print(f"  {item['symbol']:<8} | Tür: {item['asset_type']:<11} | Durum: {status:<6} | Eklenme: {item['added_at']}")
     print("-" * 52)
 
 
@@ -65,13 +84,13 @@ def _get_existing_type(sym: str) -> str | None:
     return row[0] if row else None
 
 
-def add_symbol(symbol: str, asset_type: str | None = None) -> None:
+def add_symbol(symbol: str, asset_type: str | None = None) -> dict:
     """
     - Tür elle verilirse o kullanılır.
     - Sembol zaten listedeyse ve tür verilmediyse MEVCUT TÜR KORUNUR (Yahoo tespiti ezmez).
     - Sembol yeniyse tür Yahoo Finance'ten otomatik tespit edilir.
     """
-    sym = symbol.strip().upper()
+    sym = validate_symbol(symbol)
     existing_type = _get_existing_type(sym)
 
     if asset_type:
@@ -98,10 +117,12 @@ def add_symbol(symbol: str, asset_type: str | None = None) -> None:
         conn.commit()
     log.info(f"Watchlist güncellendi: {sym} -> {resolved_type} ({reason})")
     print(f"[SINIFLANDIRMA] {sym} -> {resolved_type} | Kaynak: {reason}")
+    return {"symbol": sym, "asset_type": resolved_type, "reason": reason}
 
 
-def set_type(symbol: str, asset_type: str) -> None:
-    sym = symbol.strip().upper()
+def set_type(symbol: str, asset_type: str) -> dict:
+    """Mevcut sembolun turunu degistirir. Sembol listede yoksa LookupError."""
+    sym = validate_symbol(symbol)
     resolved_type = asset_type.strip().upper()
     if resolved_type not in ASSET_PROFILES:
         raise ValueError(f"Geçersiz tür: {resolved_type}. Geçerli türler: {', '.join(ASSET_PROFILES)}")
@@ -110,19 +131,24 @@ def set_type(symbol: str, asset_type: str) -> None:
             cur.execute("UPDATE watchlist SET asset_type = %s WHERE symbol = %s;", (resolved_type, sym))
             updated = cur.rowcount
         conn.commit()
-    if updated:
-        log.info(f"Watchlist türü güncellendi: {sym} -> {resolved_type}")
-    else:
-        print(f"[UYARI] {sym} izleme listesinde bulunamadı. Önce ekleyin: add {sym} {resolved_type}")
+    if not updated:
+        raise LookupError(f"{sym} izleme listesinde bulunamadı. Önce ekleyin: add {sym} {resolved_type}")
+    log.info(f"Watchlist türü güncellendi: {sym} -> {resolved_type}")
+    return {"symbol": sym, "asset_type": resolved_type}
 
 
-def remove_symbol(symbol: str) -> None:
-    sym = symbol.strip().upper()
+def remove_symbol(symbol: str) -> dict:
+    """Sembolu pasife alir (kayit silinmez). Listede yoksa LookupError."""
+    sym = validate_symbol(symbol)
     with get_db_connection() as conn:
         with conn.cursor() as cur:
             cur.execute("UPDATE watchlist SET is_active = FALSE WHERE symbol = %s;", (sym,))
+            updated = cur.rowcount
         conn.commit()
+    if not updated:
+        raise LookupError(f"{sym} izleme listesinde bulunamadı.")
     log.info(f"Watchlist güncellendi: {sym} pasife alındı.")
+    return {"symbol": sym, "is_active": False}
 
 
 if __name__ == "__main__":
@@ -130,13 +156,22 @@ if __name__ == "__main__":
         list_symbols()
     elif sys.argv[1] == "add" and len(sys.argv) >= 3:
         manual_type = sys.argv[3] if len(sys.argv) >= 4 else None
-        add_symbol(sys.argv[2], manual_type)
+        try:
+            add_symbol(sys.argv[2], manual_type)
+        except ValueError as exc:
+            print(f"[UYARI] {exc}")
         list_symbols()
     elif sys.argv[1] == "type" and len(sys.argv) >= 4:
-        set_type(sys.argv[2], sys.argv[3])
+        try:
+            set_type(sys.argv[2], sys.argv[3])
+        except (LookupError, ValueError) as exc:
+            print(f"[UYARI] {exc}")
         list_symbols()
     elif sys.argv[1] == "remove" and len(sys.argv) >= 3:
-        remove_symbol(sys.argv[2])
+        try:
+            remove_symbol(sys.argv[2])
+        except (LookupError, ValueError) as exc:
+            print(f"[UYARI] {exc}")
         list_symbols()
     else:
         print("Kullanım: python src/watchlist_cli.py [list | add <SEMBOL> [TÜR] | type <SEMBOL> <TÜR> | remove <SEMBOL>]")
