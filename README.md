@@ -1,6 +1,8 @@
-# Fin-Data AI Pipeline (Alpha Engine v5.0.0)
+# Fin-Data AI Pipeline (Alpha Engine v5.1)
 
-Çok varlıklı (**STOCK**, **COMMODITY**, **SECTOR_ETF**, **LEVERAGED**) kantitatif karar destek, portföy yönetim, finansal NLP duygu analizi ve rejim doğrulama boru hattı.
+Çok varlıklı (**STOCK**, **COMMODITY**, **SECTOR_ETF**, **LEVERAGED**) kantitatif karar destek, portföy yönetim, finansal NLP duygu analizi ve rejim doğrulama boru hattı. ABD hisseleri için **riski kontrollü sinyal aracıdır**; emir göndermez, yatırım tavsiyesi değildir.
+
+Yerel çalışan REST API, web paneli ve otomatik günlük zamanlayıcı içerir.
 
 ## Mimari Akış
 
@@ -12,10 +14,18 @@
                                                             +------------+------------+
                                                                          |
     +-------------------+     +-----------------------+                  v
-    |  Telegram Bot     | <-- |  Alpha Engine v5.0.0  | <-- +-------------------------+
+    |  Telegram Bot     | <-- |  Alpha Engine v5.1    | <-- +-------------------------+
     |  & CLI Raporu     |     |  (Risk, Trailing SL,  |     |  ProsusAI/finbert       |
-    +-------------------+     |   Forward-Test, OOS)  |     |  (DB Skor Önbelleği)    |
-                              +-----------------------+     +-------------------------+
+    +-------------------+     |   Forward-Test)       |     |  (DB Skor Önbelleği)    |
+                              +-----------+-----------+     +-------------------------+
+                                          |
+              +---------------------------+---------------------------+
+              |                                                       |
+    +---------v---------+                                   +---------v---------+
+    |  Zamanlayıcı      |                                   |  FastAPI + Panel  |
+    |  (NYSE günlük,    |                                   |  /api/v1, /       |
+    |   açılışta telafi)|                                   |  (X-API-Key)      |
+    +-------------------+                                   +-------------------+
 
 ## Temel Yetenekler ve Mimari Katmanlar
 
@@ -34,7 +44,7 @@
 ### 4. Varlık Sınıfına Duyarlı Karar ve Risk Motoru (`src/signal_engine.py`, `src/indicators.py`)
 * **STOCK:** Makro rejim filtresi (`QQQ >= SMA-200`), `Fiyat >= SMA-200`, 3 günlük bilanço koruması, haber ve hacim/fiyat (`price_diff`) şok kilitleri ve dinamik ATR risk planı (`SL: 3.0x ATR`, `TP-1: 2.0x ATR`, `TP-2: 5.0x ATR`).
 * **COMMODITY / SECTOR_ETF:** Makro hisse ayı rejiminden bağımsız değerlendirilir (`GLD`, `XLE` vb.; `SL: 3.0x ATR`, `TP-1: 2.0x ATR`, `TP-2: 5.0x ATR`).
-* **LEVERAGED:** Sıkı stop (`1.5x ATR`), hedefler (`1.5x / 2.5x ATR`) ve 15 takvim günü maksimum elde tutma koruması (`IREX` vb.).
+* **LEVERAGED:** Sıkı stop (`1.5x ATR`), hedefler (`1.5x / 2.5x ATR`) ve 15 takvim günü maksimum elde tutma koruması (`TQQQ` vb.). Bölünme/ters bölünme gibi aşırı oynak enstrümanlar için `MAX_ATR_PCT` koruması aşağıdadır.
 
 ### 5. Portföy Yönetimi, Trailing Stop ve İşlem Defteri (`src/portfolio_cli.py`)
 * Açık pozisyonlarda yükselen **Trailing Stop** uygulanır (stop seviyesi asla aşağı çekilmez).
@@ -48,7 +58,9 @@
 ### 7. Forward-Test Sonuç Takibi, Telegram Uyarısı ve NYSE Zamanlayıcı (`src/notifier.py`, `src/scheduler.py`)
 * `signal_history` tablosuna gerçek fiyat barı tarihi (`bar_date`) yazılır ve geçmiş sinyallerin 5 ve 10 işlem günü sonraki gerçek getirileri (`outcome_5d_pct`, `outcome_10d_pct`) otomatik güncellenir.
 * `.env` içerisinde `TELEGRAM_BOT_TOKEN` ve `TELEGRAM_CHAT_ID` tanımlıysa aksiyon gerektiren sinyaller ve zamanlayıcı boru hattı hataları Telegram üzerinden iletilir.
-* `scheduler.py` hafta sonlarını ve ABD NYSE resmi tatillerini atlayarak `SCHEDULE_TIME` (`America/New_York`) saatinde tam boru hattını çalıştırır.
+* `scheduler.py` hafta sonlarını ve ABD NYSE resmi tatillerini atlayarak `SCHEDULE_TIME` (`America/New_York`, varsayılan `16:15`) saatinde tam boru hattını çalıştırır.
+* **Açılışta telafi:** Zamanlayıcı başlarken son tamamlanan seans için sinyal yoksa (bilgisayar kapalıydı, Docker durmuştu vb.) boru hattını bir kez otomatik çalıştırır.
+* **Bölünme-güvenli ileri test:** Getiri, giriş fiyatı gelecek barlarla aynı (düzeltilmiş) seriden alınarak hesaplanır; böylece hisse bölünmesi/ters bölünmesi sahte getiri üretmez.
 
 ### 8. Giriş Filtreleri ve Devre Kesici (Güncel Davranış)
 * **Giriş eşiği:** `AL` için skor `>= BUY_SCORE_THRESHOLD` (varsayılan `1.5`), `GÜÇLÜ AL` için `>= STRONG_BUY_SCORE_THRESHOLD` (`2.25`).
@@ -58,6 +70,13 @@
 * **Backtest raporu** çıkış nedeni kırılımını (stop, TP-2, trend bozulması, max süre...) ve aynı dönemin QQQ ile evren al-tut kıyasını (alpha) içerir.
 * `scripts/walk_forward_and_exits.py` tüm semboller için ortak kesim tarihiyle train/test ayırır ve ADX/eşik filtrelerini gerçekten kapatarak ablation yapar.
 
+### 9. Haber Gürültüsü, Şok Kilidi ve Veri Sağlığı
+* **Haber alaka filtresi (yalnızca STOCK):** Habere sembol (tam kelime) veya şirket adı takma adı geçmiyorsa atlanır (`src/news_relevance.py`). 2 harfli semboller için `$` işareti gerekir.
+* **Haber şok kilidi:** Son `SHOCK_WINDOW_DAYS` (`3`) günde en az `SHOCK_MIN_HEADLINES` (`3`) başlık `-0.75` altında **ve** ağırlıklı ortalama `SHOCK_AVG_MAX` (`-0.30`) altındaysa yeni giriş kilitlenir. Rutin "sektör güncellemesi" başlıkları şok sayılmaz. Tek bir kötü başlık kilit üretmez.
+* **Yetersiz haber:** `NEWS_MIN_HEADLINES` (`3`) altında başlık varsa duygu skoru nötr (`0`) kabul edilir.
+* **Aşırı oynaklık koruması:** `ATR %` değeri `MAX_ATR_PCT` (`15`) üstündeyse yeni giriş `GİRİŞ UYGUN DEĞİL (AŞIRI OYNAK)` olur.
+* **Veri sağlığı:** Fiyat verisi `ok / warning / stale` olarak panelde gösterilir; sembol bazlı çekme hataları ve haber hataları rapora uyarı olarak yazılır, boru hattı yarıda kalmaz. (NYSE tatil takvimini bilmez; tatil sonrası kısa süreli uyarı normaldir.)
+
 ## Konumlandırma ve Sınırlar
 
 Bu proje **"kazandıran sistem" değil, riski kontrollü bir sinyal / karar destek aracıdır.** Emir göndermez; sinyal, risk planı ve portföy takibi üretir.
@@ -66,6 +85,9 @@ Bu proje **"kazandıran sistem" değil, riski kontrollü bir sinyal / karar dest
 * Backtest'e FinBERT haber skoru, bilanço koruması ve devre kesici dahil değildir; canlı sonuçlar farklı olabilir. Evren bugünün bilinen hisselerinden oluştuğu için hayatta kalma yanlılığı içerir.
 * Çıkış ayarları (`SL 3.0 / TP-1 2.0 / TP-2 5.0 x ATR`) dondurulmuştur. Parametre seçimi için test dönemini tekrar kullanmayın; asıl doğrulama ileri testtir (`signal_history` 5g/10g sonuçları, `scripts/signal_report.py`).
 * `RUNNER_AFTER_TP1` (TP-1 sonrası yalnızca trailing stop) bir hipotez bayrağıdır ve varsayılan olarak kapalıdır.
+* **İleri test erkendir:** Dolu sonuç sayısı 20'nin altındayken ortalamalar istatistiksel olarak anlamsızdır; panel de bunu belirtir. Birkaç hafta/ay birikmesini bekleyin.
+* **Bilgisayara bağımlılık:** Zamanlayıcı yerel Docker üzerinde çalışır. Bilgisayar kapalıysa analiz o anda yapılmaz; açıldığında telafi edilir. Kesintisiz çalışma için bir sunucu gerekir.
+* Veri kaynağı `yfinance` resmi bir kaynak değildir; kesinti ve düzeltme (split vb.) riski vardır.
 * Bu yazılım yatırım tavsiyesi değildir.
 
 ## Proje Dizin Yapısı
@@ -81,11 +103,14 @@ fin-data-ai-pipeline/
 │   └── 004_app_state.sql
 ├── scripts/
 │   ├── ablation.py
+│   ├── e2e_portfolio_check.py
 │   ├── regime_research.py
 │   ├── signal_report.py
 │   └── walk_forward_and_exits.py
 ├── src/
 │   ├── api/
+│   │   ├── static/
+│   │   │   └── index.html      # web paneli
 │   │   ├── app.py
 │   │   ├── jobs.py
 │   │   ├── routes.py
@@ -93,6 +118,7 @@ fin-data-ai-pipeline/
 │   │   ├── security.py
 │   │   ├── settings.py
 │   │   └── services.py
+│   ├── app_state.py
 │   ├── backtest.py
 │   ├── config.py
 │   ├── db.py
@@ -101,6 +127,7 @@ fin-data-ai-pipeline/
 │   ├── indicators.py
 │   ├── logger.py
 │   ├── migrate.py
+│   ├── news_relevance.py
 │   ├── notifier.py
 │   ├── pipeline_lock.py
 │   ├── pipeline_runner.py
@@ -113,6 +140,7 @@ fin-data-ai-pipeline/
 │   ├── test_api_routes.py
 │   ├── test_api_services.py
 │   ├── test_engine.py
+│   ├── test_news_relevance.py
 │   └── test_regime_research.py
 ├── .dockerignore
 ├── .env.example
@@ -128,7 +156,7 @@ fin-data-ai-pipeline/
 
 ## Kurulum ve Hızlı Başlangıç
 
-    # 1. PostgreSQL + pgvector konteynerini başlat
+    # 1. PostgreSQL + pgvector konteynerini başlat (API + zamanlayıcı için: docker compose --profile app up -d --build)
     docker compose up -d
 
     # 2. Ortam değişkenlerini oluştur
