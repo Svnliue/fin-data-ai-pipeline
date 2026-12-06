@@ -190,3 +190,9 @@ curl -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
 
 Uçlar: `status`, `report/latest`, `signals/latest`, `signals/{sym}/history`, `forward-test`, `equity`, `trades`, `portfolio` (+ `positions` alım, `positions/{sym}/sell`), `watchlist` (GET/POST/PATCH/DELETE), `rag/query`, `pipeline/run|status`, `backtest/run|summary`.
 Bu araç karar desteğidir, yatırım tavsiyesi değildir.
+
+## Web paneli
+
+API çalışırken tarayıcıda `http://127.0.0.1:8000/` (veya `/dashboard/`) adresini aç, `API_KEY` değerini gir.
+Panel: piyasa rejimi, sermaye, sinyal tablosu (satıra tıklayınca gerekçe/risk planı), portföy, ileri test ve sermaye eğrisi.
+Anahtar yalnızca o tarayıcının localStorage'ında tutulur; ortak bir bilgisayarda "Çıkış"a bas.

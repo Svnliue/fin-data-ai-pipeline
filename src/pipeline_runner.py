@@ -16,11 +16,24 @@ def _run_pipeline_body(skip_fetch: bool, notify: bool) -> dict:
     log.info("Uçtan Uca Kantitatif Boru Hattı Başlatıldı...")
     run_migrations()
 
+    fetch_warnings: list[str] = []
     if not skip_fetch:
-        fetch_prices.main()
-        fetch_news.main()
+        price_result = fetch_prices.main() or {}
+        failed = price_result.get("failed") or []
+        if failed:
+            fetch_warnings.append(f"Fiyat verisi çekilemeyen semboller: {', '.join(failed)} (eski veriyle analiz edildi)")
+        try:
+            fetch_news.main()
+        except Exception as exc:
+            log.error(f"Haber çekme adımı başarısız (analiz devam ediyor): {exc}")
+            fetch_warnings.append("Haber çekme adımı başarısız oldu; duyarlılık eski haberlere dayanıyor.")
 
     report = signal_engine.run_analysis(persist=True)
+    if fetch_warnings:
+        report.setdefault("warnings", [])
+        report["warnings"].extend(fetch_warnings)
+        if notify:
+            send_telegram_alert("⚠️ Veri uyarısı:\n" + "\n".join(fetch_warnings))
     try:
         save_state("latest_report", report)
     except Exception as exc:

@@ -2,7 +2,8 @@
 API okuma servisleri: sadece veritabanı sorguları ve sade Python yapıları döndürür (FastAPI'den bağımsız, test edilebilir).
 Yazma işlemleri (watchlist/portföy) portfolio_cli ve watchlist_cli içindeki doğrulamalı fonksiyonları kullanır.
 """
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from api.settings import API_VERSION
 from app_state import load_state
@@ -42,6 +43,36 @@ def compute_regime(closes_desc: list[float]) -> dict:
     }
 
 
+def _weekdays_between(start_exclusive: date, end_inclusive: date) -> int:
+    """(start, end] aralığındaki hafta içi gün sayısı."""
+    n, d = 0, start_exclusive + timedelta(days=1)
+    while d <= end_inclusive:
+        if d.weekday() < 5:
+            n += 1
+        d += timedelta(days=1)
+    return n
+
+
+def compute_data_health(latest_price_date: date | None, today_ny: date) -> dict:
+    """
+    Fiyat verisinin tazeliği. Beklenen son bar = bugünden önceki son hafta içi gün (seans henüz kapanmamış olabilir).
+    Resmî tatilleri bilmez; 1 günlük fark tolerans sayılır.
+    """
+    if latest_price_date is None:
+        return {"status": "stale", "business_days_behind": None, "message": "Veritabanında hiç fiyat verisi yok."}
+    expected = today_ny - timedelta(days=1)
+    while expected.weekday() >= 5:
+        expected -= timedelta(days=1)
+    behind = _weekdays_between(latest_price_date, expected) if latest_price_date < expected else 0
+    if behind <= 1:
+        return {"status": "ok", "business_days_behind": behind, "message": None}
+    if behind == 2:
+        return {"status": "warning", "business_days_behind": behind,
+                "message": f"Fiyat verisi {behind} iş günü geride (son bar {latest_price_date}). Tatil değilse veri akışını kontrol edin."}
+    return {"status": "stale", "business_days_behind": behind,
+            "message": f"Fiyat verisi {behind} iş günü eski (son bar {latest_price_date}). Veri kaynağı (yfinance) sorunlu olabilir; sinyallere güvenmeyin."}
+
+
 def get_status(pipeline_job: dict | None = None, backtest_job: dict | None = None) -> dict:
     with get_db_connection() as conn:
         with conn.cursor() as cur:
@@ -50,7 +81,8 @@ def get_status(pipeline_job: dict | None = None, backtest_job: dict | None = Non
 
             cur.execute(
                 "SELECT MAX(signal_date), COUNT(*) FROM signal_history "
-                "WHERE signal_date = (SELECT MAX(signal_date) FROM signal_history);"
+                "WHERE signal_date = (SELECT MAX(signal_date) FROM signal_history) "
+                "AND symbol IN (SELECT symbol FROM watchlist WHERE is_active);"
             )
             sig_row = cur.fetchone()
 
@@ -88,10 +120,12 @@ def get_status(pipeline_job: dict | None = None, backtest_job: dict | None = Non
     report_state = load_state("latest_report")
     circuit_breaker = None
     report_updated_at = None
+    report_warnings: list = []
     if report_state:
         payload, updated = report_state
         report_updated_at = _iso(updated)
         circuit_breaker = (payload.get("capital") or {}).get("circuit_breaker")
+        report_warnings = payload.get("warnings") or []
 
     return {
         "version": API_VERSION,
@@ -104,7 +138,9 @@ def get_status(pipeline_job: dict | None = None, backtest_job: dict | None = Non
             "signal_count": sig_row[1] if sig_row else 0,
             "active_watchlist": active_count,
             "report_updated_at": report_updated_at,
+            "report_warnings": report_warnings,
         },
+        "data_health": compute_data_health(latest_price_date, datetime.now(ZoneInfo("America/New_York")).date()),
         "jobs": {"pipeline": pipeline_job, "backtest": backtest_job},
     }
 

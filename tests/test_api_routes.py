@@ -127,3 +127,10 @@ def test_pipeline_run_202_then_409(client, monkeypatch):
 
 def test_rag_validation(client):
     assert client.post("/api/v1/rag/query", json={"question": "a"}, headers=H).status_code == 422
+
+
+def test_dashboard_served_and_root_redirects(client):
+    r = client.get("/dashboard/")
+    assert r.status_code == 200 and "Alpha Engine" in r.text
+    r2 = client.get("/", follow_redirects=False)
+    assert r2.status_code in (302, 307) and r2.headers["location"] == "/dashboard/"

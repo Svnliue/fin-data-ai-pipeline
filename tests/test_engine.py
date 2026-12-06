@@ -70,10 +70,15 @@ def test_earnings_and_news_shock_guards():
     dec_earn, _, _, _ = generate_signal(row, asset_type="STOCK", sentiment=0.60, is_macro_bull=True, days_to_earnings=2)
     assert "Bilanço Koruması" in dec_earn
 
-    dec_shock, _, _, risk_shock = generate_signal(row, asset_type="STOCK", sentiment=0.30, is_macro_bull=True, min_news_score=-0.85)
-    assert "Haber Şoku Kilidi" in dec_shock
+    # Şok: uç başlıklar + ortalama duyarlılık <= SHOCK_AVG_MAX -> şok aktif, stop sıkılaşır
+    _, _, _, risk_shock = generate_signal(row, asset_type="STOCK", sentiment=-0.30, is_macro_bull=True, min_news_score=-0.85)
     assert risk_shock["shock_active"] is True
     assert risk_shock["stop_loss"] == 97.0
+
+    # Aynı uç başlık ama ortalama kötü değil -> şok yok, AL sinyali engellenmez
+    dec_ok, _, _, risk_ok = generate_signal(row, asset_type="STOCK", sentiment=-0.10, is_macro_bull=True, min_news_score=-0.85)
+    assert risk_ok["shock_active"] is False
+    assert dec_ok.startswith("AL")
 
 
 def test_position_sizing_respects_max_cap():
@@ -829,3 +834,258 @@ def test_frozen_exit_profile_values():
         assert ASSET_PROFILES[key]["sl_atr"] == 3.0
         assert ASSET_PROFILES[key]["tp1_atr"] == 2.0
         assert ASSET_PROFILES[key]["tp2_atr"] == 5.0
+
+
+# ---------- Haber şoku: tek kötü başlık şok sayılmaz ----------
+def _fake_news_conn(rows):
+    from contextlib import contextmanager
+
+    class Cur:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, *a, **k):
+            pass
+
+        def fetchall(self):
+            return rows
+
+    class Conn:
+        def cursor(self):
+            return Cur()
+
+        def commit(self):
+            pass
+
+    @contextmanager
+    def fake():
+        yield Conn()
+
+    return fake
+
+
+def _news(sym, scores_and_age_days, start_id=1):
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    return [
+        (start_id + i, sym, "t", "c", score, now - timedelta(days=age))
+        for i, (score, age) in enumerate(scores_and_age_days)
+    ]
+
+
+def test_single_bad_headline_does_not_trigger_shock(monkeypatch):
+    import signal_engine
+
+    rows = _news("AAPL", [(-0.9, 0.5), (0.2, 1.0), (0.1, 2.0)])
+    monkeypatch.setattr(signal_engine, "get_db_connection", _fake_news_conn(rows))
+    _, shock_score, _ = signal_engine.compute_finbert_sentiment(["AAPL"])["AAPL"]
+    assert shock_score > signal_engine.SHOCK_NEWS_THRESHOLD
+
+
+def test_three_bad_recent_headlines_trigger_shock(monkeypatch):
+    import signal_engine
+
+    rows = _news("TSLA", [(-0.9, 0.5), (-0.8, 1.0), (-0.85, 1.5), (0.2, 2.0)])
+    monkeypatch.setattr(signal_engine, "get_db_connection", _fake_news_conn(rows))
+    _, shock_score, _ = signal_engine.compute_finbert_sentiment(["TSLA"])["TSLA"]
+    assert shock_score <= signal_engine.SHOCK_NEWS_THRESHOLD
+
+
+def test_old_bad_headlines_outside_window_do_not_trigger_shock(monkeypatch):
+    import signal_engine
+
+    rows = _news("NVDA", [(-0.9, 5.0), (-0.9, 6.0), (0.3, 0.5)])
+    monkeypatch.setattr(signal_engine, "get_db_connection", _fake_news_conn(rows))
+    _, shock_score, n = signal_engine.compute_finbert_sentiment(["NVDA"])["NVDA"]
+    assert shock_score == 0.0 and n == 3
+
+
+def test_two_bad_headlines_not_enough_for_shock(monkeypatch):
+    import signal_engine
+
+    rows = _news("AMD", [(-0.9, 0.5), (-0.8, 1.0), (0.2, 2.0)])
+    monkeypatch.setattr(signal_engine, "get_db_connection", _fake_news_conn(rows))
+    _, shock_score, _ = signal_engine.compute_finbert_sentiment(["AMD"])["AMD"]
+    assert shock_score > signal_engine.SHOCK_NEWS_THRESHOLD
+
+
+def test_routine_sector_update_headlines_are_ignored_for_shock(monkeypatch):
+    import signal_engine
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    rows = [
+        (i, "XLK", "Sector Update: Tech Stocks Fall Late Afternoon", "c", -0.97, now - timedelta(days=0.2 * i))
+        for i in range(1, 5)
+    ]
+    monkeypatch.setattr(signal_engine, "get_db_connection", _fake_news_conn(rows))
+    _, shock_score, n = signal_engine.compute_finbert_sentiment(["XLK"])["XLK"]
+    assert shock_score == 0.0 and n == 4
+
+
+def test_extreme_headlines_with_positive_average_do_not_lock():
+    row = {
+        "close": 100.0, "sma_20": 98.0, "sma_50": 95.0, "sma_200": 90.0,
+        "rsi_14": 55.0, "atr_14": 4.0, "adx_14": 30.0, "vol_ratio": 1.4,
+        "rs_vs_qqq_pct": 6.0, "price_diff": 0.5,
+    }
+    dec, _, _, risk = generate_signal(row, asset_type="STOCK", sentiment=0.20, is_macro_bull=True, min_news_score=-0.90)
+    assert "Haber Şoku" not in dec and risk["shock_active"] is False
+
+
+# ---------- Aşırı oynaklık koruması ----------
+def _strong_row(close: float, atr: float) -> dict:
+    return {
+        "close": close, "sma_20": close * 0.95, "sma_50": close * 0.90, "sma_200": close * 0.80,
+        "rsi_14": 55.0, "atr_14": atr, "adx_14": 30.0, "vol_ratio": 1.4, "rs_vs_qqq_pct": 6.0, "price_diff": 0.5,
+    }
+
+
+def test_extreme_volatility_blocks_new_entry_even_with_high_score():
+    dec, score, reasons, risk = generate_signal(_strong_row(10.0, 4.2), asset_type="STOCK", sentiment=0.0, is_macro_bull=True)
+    assert score >= 1.5
+    assert dec.startswith("GİRİŞ UYGUN DEĞİL") and "AŞIRI OYNAK" in dec
+    assert risk["atr_pct"] == 42.0
+    assert any("Aşırı oynak" in r for r in reasons)
+
+
+def test_normal_volatility_does_not_trigger_guard():
+    dec, _, _, risk = generate_signal(_strong_row(100.0, 4.0), asset_type="STOCK", sentiment=0.0, is_macro_bull=True)
+    assert "AŞIRI OYNAK" not in dec and risk["atr_pct"] == 4.0
+    assert dec.startswith("AL") or dec.startswith("GÜÇLÜ AL")
+
+
+def test_volatility_guard_threshold_is_configurable(monkeypatch):
+    import signal_engine
+
+    monkeypatch.setattr(signal_engine, "MAX_ATR_PCT", 3.0)
+    dec, _, _, _ = generate_signal(_strong_row(100.0, 4.0), asset_type="STOCK", sentiment=0.0, is_macro_bull=True)
+    assert "AŞIRI OYNAK" in dec
+
+
+# ---------- Yetersiz haberde duyarlılık nötr ----------
+def test_sentiment_neutral_when_too_few_headlines(monkeypatch):
+    import signal_engine
+
+    rows = _news("AAPL", [(-0.9, 0.5), (-0.8, 1.0)])
+    monkeypatch.setattr(signal_engine, "get_db_connection", _fake_news_conn(rows))
+    avg, _, n = signal_engine.compute_finbert_sentiment(["AAPL"])["AAPL"]
+    assert avg == 0.0 and n == 2
+
+
+def test_sentiment_used_when_enough_headlines(monkeypatch):
+    import signal_engine
+
+    rows = _news("AAPL", [(-0.9, 0.5), (-0.8, 1.0), (-0.7, 1.5)])
+    monkeypatch.setattr(signal_engine, "get_db_connection", _fake_news_conn(rows))
+    avg, _, n = signal_engine.compute_finbert_sentiment(["AAPL"])["AAPL"]
+    assert avg < -0.5 and n == 3
+
+
+def test_news_min_headlines_is_configurable(monkeypatch):
+    import signal_engine
+
+    monkeypatch.setattr(signal_engine, "NEWS_MIN_HEADLINES", 1)
+    rows = _news("AAPL", [(-0.9, 0.5)])
+    monkeypatch.setattr(signal_engine, "get_db_connection", _fake_news_conn(rows))
+    avg, _, _ = signal_engine.compute_finbert_sentiment(["AAPL"])["AAPL"]
+    assert avg < -0.5
+
+
+def _import_scheduler(monkeypatch):
+    import sys, types
+    if "schedule" not in sys.modules:
+        monkeypatch.setitem(sys.modules, "schedule", types.ModuleType("schedule"))
+    import scheduler
+    return scheduler
+
+
+def test_scheduler_catch_up_logic(monkeypatch):
+    from datetime import date, datetime
+    sch = _import_scheduler(monkeypatch)
+    ny = sch.NY_TZ
+    # Cumartesi: son tamamlanan seans Cuma
+    sat = datetime(2026, 12, 5, 12, 0, tzinfo=ny)
+    assert sch.last_completed_session(sat) == date(2026, 12, 4)
+    # Pazartesi 10:00 (16:15 oncesi): hala Cuma
+    mon_morning = datetime(2026, 12, 7, 10, 0, tzinfo=ny)
+    assert sch.last_completed_session(mon_morning) == date(2026, 12, 4)
+    # Pazartesi 17:00: Pazartesi
+    mon_eve = datetime(2026, 12, 7, 17, 0, tzinfo=ny)
+    assert sch.last_completed_session(mon_eve) == date(2026, 12, 7)
+    # Tatil: 25 Aralik Cuma kapali -> 24 Aralik
+    xmas = datetime(2026, 12, 26, 12, 0, tzinfo=ny)
+    assert sch.last_completed_session(xmas) == date(2026, 12, 24)
+
+    assert sch.needs_catch_up(date(2026, 12, 3), sat) is True
+    assert sch.needs_catch_up(date(2026, 12, 4), sat) is False
+    assert sch.needs_catch_up(None, sat) is True
+    assert sch.needs_catch_up(date(2026, 12, 4), mon_morning) is False
+
+
+def test_scheduler_catch_up_runs_pipeline_once(monkeypatch):
+    from datetime import date
+    sch = _import_scheduler(monkeypatch)
+    calls = []
+    monkeypatch.setattr(sch, "run_full_pipeline", lambda **kw: calls.append(kw))
+    monkeypatch.setattr(sch, "_latest_signal_date", lambda: date(2000, 1, 3))
+    sch.catch_up_if_missed()
+    assert len(calls) == 1 and calls[0]["notify"] is True
+
+    calls.clear()
+    monkeypatch.setattr(sch, "_latest_signal_date", lambda: date(2999, 1, 1))
+    sch.catch_up_if_missed()
+    assert calls == []
+
+    def boom():
+        raise RuntimeError("db yok")
+    monkeypatch.setattr(sch, "_latest_signal_date", boom)
+    sch.catch_up_if_missed()  # hata yutulmali
+    assert calls == []
+
+
+def test_forward_returns_basic_and_insufficient_bars():
+    from signal_engine import forward_returns
+    assert forward_returns(100.0, [101, 102, 103, 104, 110]) == (10.0, None)
+    assert forward_returns(100.0, [100] * 9 + [90]) == (0.0, -10.0)
+    assert forward_returns(100.0, [101, 102]) == (None, None)
+
+
+def test_evaluate_outcomes_uses_adjusted_entry_after_reverse_split(monkeypatch):
+    import signal_engine
+
+    class Cur:
+        def __init__(self):
+            self.last = ""
+            self.params = None
+            self.updates = []
+        def execute(self, q, params=None):
+            self.last, self.params = q, params
+            if "UPDATE signal_history" in q:
+                self.updates.append(params)
+        def fetchall(self):
+            if "FROM signal_history" in self.last:
+                # saklanan giris 1.02 (bolunme oncesi olcek)
+                return [(1, "IREX", "2026-11-27", 1.02)]
+            return [(13.0,), (14.0,), (15.0,), (16.0,), (14.52,)]
+        def fetchone(self):
+            return (12.24,)  # duzeltilmis giris kapanisi
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    cur = Cur()
+
+    class Conn:
+        def cursor(self): return cur
+        def commit(self): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    monkeypatch.setattr(signal_engine, "get_db_connection", lambda: Conn())
+    assert signal_engine.evaluate_signal_outcomes() == 1
+    out_5 = cur.updates[0][0]
+    assert abs(out_5 - 18.63) < 0.01  # (14.52-12.24)/12.24, 1196% degil

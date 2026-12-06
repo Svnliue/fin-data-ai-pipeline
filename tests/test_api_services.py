@@ -180,3 +180,61 @@ def test_validate_symbol_ok(raw, expected):
 def test_validate_symbol_bad(raw):
     with pytest.raises(ValueError):
         watchlist_cli.validate_symbol(raw)
+
+
+# ---------- veri sağlığı ----------
+from datetime import date
+
+
+@pytest.mark.parametrize("latest,today,status", [
+    (date(2026, 12, 3), date(2026, 12, 4), "ok"),      # Cuma sabahı: son bar Perşembe
+    (date(2026, 12, 3), date(2026, 12, 7), "ok"),      # Pazartesi: beklenen son bar Cuma, 1 gün geride (tolerans)
+    (date(2026, 12, 4), date(2026, 12, 7), "ok"),      # Pazartesi: Cuma verisi var
+    (date(2026, 12, 2), date(2026, 12, 7), "warning"), # Çarşamba'dan beri veri yok (2 iş günü geride)
+    (date(2026, 11, 27), date(2026, 12, 7), "stale"),
+])
+def test_data_health_statuses(latest, today, status):
+    assert services.compute_data_health(latest, today)["status"] == status
+
+
+def test_data_health_no_data_is_stale():
+    assert services.compute_data_health(None, date(2026, 12, 4))["status"] == "stale"
+
+
+def test_data_health_weekend_not_counted():
+    # Cumartesi: beklenen son bar Cuma; Cuma verisi varsa sorun yok
+    assert services.compute_data_health(date(2026, 12, 4), date(2026, 12, 5))["business_days_behind"] == 0
+
+
+# ---------- pipeline_runner: kısmi fetch hatası görünür ----------
+def test_pipeline_surfaces_partial_price_failures(monkeypatch):
+    import pipeline_runner
+
+    sent = []
+    monkeypatch.setattr(pipeline_runner, "run_migrations", lambda: None)
+    monkeypatch.setattr(pipeline_runner.fetch_prices, "main", lambda: {"total_records": 10, "failed": ["NVDA", "AMD"]})
+    monkeypatch.setattr(pipeline_runner.fetch_news, "main", lambda: 0)
+    monkeypatch.setattr(pipeline_runner.signal_engine, "run_analysis", lambda persist=True: {"warnings": [], "radar": [], "portfolio": []})
+    monkeypatch.setattr(pipeline_runner, "save_state", lambda k, v: None)
+    monkeypatch.setattr(pipeline_runner, "send_telegram_alert", lambda p: sent.append(p))
+
+    result = pipeline_runner.run_full_pipeline(skip_fetch=False, notify=True, use_lock=False)
+    assert any("NVDA" in w and "AMD" in w for w in result["report"]["warnings"])
+    assert any("Veri uyarısı" in str(m) for m in sent)
+
+
+def test_pipeline_news_failure_does_not_abort(monkeypatch):
+    import pipeline_runner
+
+    def boom():
+        raise RuntimeError("haber kaynağı yok")
+
+    monkeypatch.setattr(pipeline_runner, "run_migrations", lambda: None)
+    monkeypatch.setattr(pipeline_runner.fetch_prices, "main", lambda: {"total_records": 10, "failed": []})
+    monkeypatch.setattr(pipeline_runner.fetch_news, "main", boom)
+    monkeypatch.setattr(pipeline_runner.signal_engine, "run_analysis", lambda persist=True: {"warnings": []})
+    monkeypatch.setattr(pipeline_runner, "save_state", lambda k, v: None)
+    monkeypatch.setattr(pipeline_runner, "send_telegram_alert", lambda p: None)
+
+    result = pipeline_runner.run_full_pipeline(skip_fetch=False, notify=False, use_lock=False)
+    assert any("Haber çekme" in w for w in result["report"]["warnings"])

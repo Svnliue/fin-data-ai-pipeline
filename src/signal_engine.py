@@ -1,5 +1,6 @@
 import json
 import math
+import re
 import time
 from datetime import datetime, date, timezone
 from zoneinfo import ZoneInfo
@@ -16,6 +17,8 @@ from config import (
     STALE_DATA_MAX_DAYS,
     FINBERT_HALF_LIFE_DAYS,
     ADX_MIN_TREND,
+    MAX_ATR_PCT,
+    NEWS_MIN_HEADLINES,
     STRONG_VOL_RATIO,
     BUY_SCORE_THRESHOLD,
     STRONG_BUY_SCORE_THRESHOLD,
@@ -37,6 +40,11 @@ NY_TZ = ZoneInfo("America/New_York")
 
 EARNINGS_BLACKOUT_DAYS = 3
 SHOCK_NEWS_THRESHOLD = -0.75
+SHOCK_MIN_HEADLINES = 3      # şok için eşiğin altında en az bu kadar başlık gerekir (tek/iki kötü başlık şok sayılmaz)
+SHOCK_AVG_MAX = -0.30        # ayrıca zaman ağırlıklı ortalama duyarlılık bu değerin altında olmalı (tek başına uç başlıklar yetmez)
+# Fiyat hareketi özeti olan rutin başlıklar ("Sector Update: Tech Stocks Fall ...") şok penceresine sayılmaz.
+ROUTINE_HEADLINE_RE = re.compile(r"^\s*(sector update|top midday stories|market snapshot|stocks? (?:to watch|making))", re.IGNORECASE)
+SHOCK_WINDOW_DAYS = 3.0      # şok penceresi (gün)
 SHOCK_VOL_RATIO = 2.5
 NEWS_LOOKBACK_DAYS = 7
 _EARNINGS_CACHE_TTL_SEC = 3600
@@ -168,6 +176,7 @@ def compute_finbert_sentiment(symbols: list[str], lookback_days: int = NEWS_LOOK
             rows = cur.fetchall()
 
     weighted_by_symbol: dict[str, list[tuple[float, float]]] = {s: [] for s in symbols}
+    recent_by_symbol: dict[str, list[float]] = {s: [] for s in symbols}
     to_update: list[tuple[float, int]] = []
     now_utc = datetime.now(timezone.utc)
     half_life = max(0.5, FINBERT_HALF_LIFE_DAYS)
@@ -200,6 +209,8 @@ def compute_finbert_sentiment(symbols: list[str], lookback_days: int = NEWS_LOOK
             age_days = 0.0
         weight = math.pow(0.5, age_days / half_life)
         weighted_by_symbol[symbol].append((net_score, weight))
+        if age_days <= SHOCK_WINDOW_DAYS and not ROUTINE_HEADLINE_RE.match(title or ""):
+            recent_by_symbol[symbol].append(net_score)
 
     if to_update:
         with get_db_connection() as conn:
@@ -215,9 +226,23 @@ def compute_finbert_sentiment(symbols: list[str], lookback_days: int = NEWS_LOOK
             continue
         total_w = sum(w for _, w in pairs)
         avg_w = sum(s * w for s, w in pairs) / total_w if total_w > 0 else 0.0
-        min_s = min(s for s, _ in pairs)
-        result[sym] = (round(avg_w, 3), round(min_s, 3), len(pairs))
+        if len(pairs) < NEWS_MIN_HEADLINES:
+            avg_w = 0.0  # 1-2 başlıkla duyarlılık skoru güvenilmez; nötr say
+        # İkinci tuple elemanı = ŞOK SKORU: pencere içindeki SHOCK_MIN_HEADLINES'inci en düşük skor.
+        # (<= SHOCK_NEWS_THRESHOLD ise en az SHOCK_MIN_HEADLINES başlık eşiğin altındadır; yetersiz haberde 0.0.)
+        recent = sorted(recent_by_symbol[sym])
+        shock_score = recent[SHOCK_MIN_HEADLINES - 1] if len(recent) >= SHOCK_MIN_HEADLINES else 0.0
+        result[sym] = (round(avg_w, 3), round(shock_score, 3), len(pairs))
     return result
+
+
+def forward_returns(entry_close: float, future_bars: list) -> tuple:
+    """Giris kapanisina gore 5. ve 10. bar getirisi (%); yeterli bar yoksa None."""
+    def _ret(idx):
+        if len(future_bars) <= idx:
+            return None
+        return round(((future_bars[idx] - entry_close) / entry_close) * 100.0, 2)
+    return _ret(4), _ret(9)
 
 
 def evaluate_signal_outcomes() -> int:
@@ -240,7 +265,21 @@ def evaluate_signal_outcomes() -> int:
                 )
                 pending = cur.fetchall()
 
-                for sig_id, sym, sig_date, entry_close in pending:
+                for sig_id, sym, sig_date, stored_close in pending:
+                    # Giris fiyati, gelecek barlarla ayni (duzeltilmis) seriden alinir;
+                    # boylece bolunme/ters bolunme sonrasi olcek farki sahte getiri uretmez.
+                    cur.execute(
+                        """
+                        SELECT close_price::float
+                        FROM market_prices
+                        WHERE symbol = %s AND price_date <= %s
+                        ORDER BY price_date DESC
+                        LIMIT 1;
+                        """,
+                        (sym, sig_date),
+                    )
+                    row = cur.fetchone()
+                    entry_close = row[0] if row and row[0] and row[0] > 0 else stored_close
                     cur.execute(
                         """
                         SELECT close_price::float
@@ -252,8 +291,7 @@ def evaluate_signal_outcomes() -> int:
                         (sym, sig_date),
                     )
                     future_bars = [r[0] for r in cur.fetchall()]
-                    out_5 = round(((future_bars[4] - entry_close) / entry_close) * 100.0, 2) if len(future_bars) >= 5 else None
-                    out_10 = round(((future_bars[9] - entry_close) / entry_close) * 100.0, 2) if len(future_bars) >= 10 else None
+                    out_5, out_10 = forward_returns(entry_close, future_bars)
                     if out_5 is not None or out_10 is not None:
                         cur.execute(
                             """
@@ -455,7 +493,7 @@ def generate_signal(
 
     score, reasons, atr, vol_ratio = _score_factors(row, asset_type, sentiment)
 
-    news_shock = min_news_score <= SHOCK_NEWS_THRESHOLD
+    news_shock = (min_news_score <= SHOCK_NEWS_THRESHOLD) and (sentiment <= SHOCK_AVG_MAX)
     vol_price_shock = (vol_ratio >= SHOCK_VOL_RATIO) and (delta <= -2.5 * atr)
     shock_active = news_shock or vol_price_shock
 
@@ -469,7 +507,7 @@ def generate_signal(
     if days_to_earnings is not None and days_to_earnings <= EARNINGS_BLACKOUT_DAYS:
         hard_lock_reasons.append(f"Bilanço Koruması ({days_to_earnings} gün kaldı)")
     if news_shock:
-        hard_lock_reasons.append(f"Haber Şoku Kilidi (7g Min FinBERT: {min_news_score:+.2f})")
+        hard_lock_reasons.append(f"Haber Şoku Kilidi (son {SHOCK_WINDOW_DAYS:g}g, {SHOCK_MIN_HEADLINES}. en düşük FinBERT: {min_news_score:+.2f}, ort: {sentiment:+.2f})")
     adx = row.get("adx_14")
     if adx is not None and float(adx) < ADX_MIN_TREND:
         hard_lock_reasons.append(f"Zayıf Trend / Yatay Piyasa (ADX: {float(adx):.1f} < {ADX_MIN_TREND:.0f})")
@@ -498,10 +536,17 @@ def generate_signal(
     else:
         decision = "GİRİŞ UYGUN DEĞİL (ZAYIF / NÖTR TREND)"
 
+    # Aşırı oynak varlık: ATR fiyatın büyük bir kısmıysa stop/pozisyon hesabı güvenilmez; yeni giriş verilmez.
+    atr_pct = (atr / close) * 100.0 if close and close > 0 else 0.0
+    if atr_pct > MAX_ATR_PCT:
+        decision = f"GİRİŞ UYGUN DEĞİL (AŞIRI OYNAK: ATR %{atr_pct:.0f} > %{MAX_ATR_PCT:.0f})"
+        reasons.append(f"Aşırı oynak (ATR/fiyat %{atr_pct:.1f})")
+
     risk_plan = {
         "asset_type": asset_type,
         "bar_date": str(row.get("price_date") or datetime.now(NY_TZ).date()),
         "max_hold": profile["max_hold_days"],
+        "atr_pct": round(atr_pct, 1),
         "shock_active": shock_active,
         "days_to_earnings": days_to_earnings,
         "sma_50": round(row["sma_50"], 2) if row.get("sma_50") is not None else None,
@@ -553,7 +598,7 @@ def evaluate_held_position(
     score, reasons, current_atr, vol_ratio = _score_factors(row, asset_type, sentiment)
     base_atr = position.get("initial_atr") or current_atr
 
-    news_shock = min_news_score <= SHOCK_NEWS_THRESHOLD
+    news_shock = (min_news_score <= SHOCK_NEWS_THRESHOLD) and (sentiment <= SHOCK_AVG_MAX)
     vol_price_shock = (vol_ratio >= SHOCK_VOL_RATIO) and (delta <= -2.5 * current_atr)
     shock_active = news_shock or vol_price_shock
 

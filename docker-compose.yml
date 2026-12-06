@@ -25,6 +25,9 @@ services:
     environment:
       POSTGRES_HOST: postgres_db
       POSTGRES_PORT: "5432"
+      HF_HOME: /models/hf
+    volumes:
+      - fin_models:/models
     depends_on:
       - postgres_db
     ports:
@@ -41,8 +44,12 @@ services:
     environment:
       POSTGRES_HOST: postgres_db
       POSTGRES_PORT: "5432"
+      HF_HOME: /models/hf
+    volumes:
+      - fin_models:/models
     depends_on:
       - postgres_db
 
 volumes:
   fin_pgdata:
+  fin_models:

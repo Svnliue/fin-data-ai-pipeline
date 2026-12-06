@@ -1,8 +1,11 @@
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
 
 from api.routes import router
 from api.settings import API_VERSION, get_cors_origins
@@ -37,6 +40,14 @@ def create_app() -> FastAPI:
         allow_headers=["X-API-Key", "Content-Type"],
     )
     app.include_router(router)
+
+    static_dir = Path(__file__).parent / "static"
+    if static_dir.is_dir():
+        app.mount("/dashboard", StaticFiles(directory=static_dir, html=True), name="dashboard")
+
+        @app.get("/", include_in_schema=False)
+        def root() -> RedirectResponse:
+            return RedirectResponse(url="/dashboard/")
 
     @app.get("/health", tags=["health"])
     def health() -> dict:

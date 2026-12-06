@@ -3,7 +3,8 @@ from typing import TYPE_CHECKING
 import yfinance as yf
 from db import get_db_connection
 from fetch_prices import get_target_symbols
-from config import EMBEDDING_MODEL, BENCHMARK_SYMBOL
+from config import EMBEDDING_MODEL, BENCHMARK_SYMBOL, get_active_asset_map
+from news_relevance import alias_from_name, is_relevant
 from logger import get_logger
 
 if TYPE_CHECKING:
@@ -21,12 +22,28 @@ def _get_existing_urls(urls: list[str]) -> set[str]:
             return {row[0] for row in cur.fetchall()}
 
 
-def fetch_news_for_symbol(symbol: str, model: "SentenceTransformer") -> int:
+def _company_aliases(ticker) -> list[str]:
+    """Şirket adından takma ad üretir; ağ/yfinance hatasında boş döner (yalnızca sembol eşleşir)."""
+    try:
+        info = ticker.info or {}
+    except Exception:
+        return []
+    aliases = []
+    for key in ("shortName", "longName"):
+        alias = alias_from_name(info.get(key))
+        if alias and alias.lower() not in {a.lower() for a in aliases}:
+            aliases.append(alias)
+    return aliases
+
+
+def fetch_news_for_symbol(symbol: str, model: "SentenceTransformer", asset_type: str = "STOCK") -> int:
     ticker = yf.Ticker(symbol)
     raw_news = ticker.news or []
     if not raw_news:
         return 0
 
+    aliases = _company_aliases(ticker) if asset_type == "STOCK" else []
+    skipped = 0
     candidates = []
     for item in raw_news:
         content = item.get("content") if isinstance(item.get("content"), dict) else item
@@ -48,7 +65,14 @@ def fetch_news_for_symbol(symbol: str, model: "SentenceTransformer") -> int:
             except ValueError:
                 pub_dt = None
 
+        if not is_relevant(symbol, asset_type, title, summary, aliases):
+            skipped += 1
+            continue
+
         candidates.append({"title": title, "content": summary, "url": url, "pub_dt": pub_dt})
+
+    if skipped:
+        log.info(f"{symbol}: {skipped} alakasız haber atlandı.")
 
     existing_urls = _get_existing_urls([c["url"] for c in candidates])
     new_items = [c for c in candidates if c["url"] not in existing_urls]
@@ -81,10 +105,11 @@ def main() -> int:
     log.info("Haber & Vektor ETL Boru Hatti Baslatildi (content kolonu + ::vector + Pre-Embed Dedupe)")
     model = SentenceTransformer(EMBEDDING_MODEL)
     symbols = [s for s in get_target_symbols() if s != BENCHMARK_SYMBOL]
+    asset_map = get_active_asset_map()
     total_inserted = 0
     for sym in symbols:
         try:
-            count = fetch_news_for_symbol(sym, model)
+            count = fetch_news_for_symbol(sym, model, asset_map.get(sym, "STOCK"))
             total_inserted += count
             print(f"[HABER] {sym}: {count} yeni haber vektorlestirildi ve kaydedildi.")
         except Exception as exc:
