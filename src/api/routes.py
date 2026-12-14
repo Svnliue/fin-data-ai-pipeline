@@ -2,11 +2,13 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+import broker as broker_mod
 import portfolio_cli
 import watchlist_cli
 from api import services
 from api.jobs import JobAlreadyRunningError, jobs
 from api.schemas import (
+    BrokerOrderRequest,
     BuyRequest,
     PipelineRunRequest,
     RagRequest,
@@ -45,7 +47,10 @@ def report_latest() -> dict:
 # ------------------------------- Sinyaller -------------------------------
 @router.get("/signals/latest")
 def signals_latest(
-    decision_code: Annotated[str | None, Query(description="Örn. BUY, STRONG_BUY, WAIT, NO_ENTRY")] = None,
+    decision_code: Annotated[
+        str | None,
+        Query(description="Örn. STRONG_BUY, BUY, LOCKED, NEUTRAL, HOLD, PARTIAL_EXIT, EXIT"),
+    ] = None,
     asset_type: Annotated[str | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 200,
 ) -> dict:
@@ -60,6 +65,29 @@ def signals_history(symbol: str, limit: Annotated[int, Query(ge=1, le=500)] = 60
     except ValueError as exc:
         raise _unprocessable(exc)
     return {"symbol": sym, "history": services.signal_history(sym, limit)}
+
+
+@router.get("/symbols/{symbol}/chart")
+def symbol_chart(symbol: str, days: Annotated[int, Query(ge=10, le=365)] = 90) -> dict:
+    try:
+        sym = watchlist_cli.validate_symbol(symbol)
+    except ValueError as exc:
+        raise _unprocessable(exc)
+    return services.symbol_chart_data(sym, days)
+
+
+@router.get("/news/{symbol}")
+def symbol_news(
+    symbol: str,
+    days: Annotated[int, Query(ge=1, le=90)] = 14,
+    limit: Annotated[int, Query(ge=1, le=50)] = 10,
+) -> dict:
+    try:
+        sym = watchlist_cli.validate_symbol(symbol)
+    except ValueError as exc:
+        raise _unprocessable(exc)
+    items = services.symbol_news(sym, days, limit)
+    return {"symbol": sym, "count": len(items), "news": items}
 
 
 @router.get("/forward-test")
@@ -204,3 +232,100 @@ def backtest_summary() -> dict:
         raise HTTPException(status_code=404, detail="Henüz backtest özeti yok. POST /api/v1/backtest/run ile üretin.")
     payload, updated = state
     return {"updated_at": services._iso(updated), "job": jobs.get("backtest"), "data": payload}
+
+
+# ------------------------------- Sanal Borsa (Alpaca Paper) -------------------------------
+@router.get("/broker/status")
+def broker_status() -> dict:
+    configured = broker_mod.is_alpaca_configured()
+    auto_enabled = broker_mod.is_auto_trade_enabled()
+    if not configured:
+        return {
+            "configured": False,
+            "mode": "none",
+            "auto_trade_enabled": False,
+            "paper": True,
+            "account": None,
+            "positions": [],
+            "open_orders": [],
+            "error": None,
+        }
+    try:
+        brk = broker_mod.get_broker()
+        assert brk is not None
+        account = brk.get_account()
+        positions = brk.list_positions()
+        open_orders = [
+            {k: v for k, v in o.items() if k != "raw"}
+            for o in brk.list_open_orders()
+        ]
+        return {
+            "configured": True,
+            "mode": "alpaca",
+            "auto_trade_enabled": auto_enabled,
+            "paper": brk.paper,
+            "account": account,
+            "positions": positions,
+            "open_orders": open_orders,
+            "error": None,
+        }
+    except Exception as exc:
+        return {
+            "configured": True,
+            "mode": "alpaca",
+            "auto_trade_enabled": auto_enabled,
+            "paper": True,
+            "account": None,
+            "positions": [],
+            "open_orders": [],
+            "error": str(exc),
+        }
+
+
+@router.get("/broker/orders")
+def broker_orders(limit: Annotated[int, Query(ge=1, le=200)] = 30) -> dict:
+    return {"orders": broker_mod.list_recent_broker_orders(limit)}
+
+
+@router.post("/broker/sync")
+def broker_sync() -> dict:
+    brk = broker_mod.get_broker()
+    if brk is None:
+        raise HTTPException(status_code=400, detail="Alpaca Paper yapılandırılmamış (.env: BROKER_MODE=alpaca, ALPACA_API_KEY, ALPACA_SECRET_KEY).")
+    try:
+        return broker_mod.sync_broker_to_db(brk)
+    except broker_mod.BrokerError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/broker/order", status_code=201)
+def broker_submit_order(body: BrokerOrderRequest) -> dict:
+    brk = broker_mod.get_broker()
+    if brk is None:
+        raise HTTPException(status_code=400, detail="Alpaca Paper yapılandırılmamış.")
+    try:
+        sym = watchlist_cli.validate_symbol(body.symbol)
+        if body.side == "buy":
+            if body.qty is None and body.notional is None:
+                raise ValueError("Alım için adet (qty) veya dolar tutarı (notional) girin.")
+            order = brk.submit_buy(sym, qty=body.qty, notional=body.notional, stop_loss=body.stop_loss)
+            broker_mod.record_broker_order(
+                sym, "buy", order.get("status") or "submitted",
+                order_type=order.get("type") or "market",
+                qty=order.get("qty"), notional=order.get("notional"),
+                stop_price=body.stop_loss, external_order_id=order.get("id"),
+                reason="PANEL_MANUAL_ORDER", raw_response=order.get("raw"),
+            )
+        else:
+            order = brk.submit_sell(sym, qty=body.qty, close_all=body.close_all or body.qty is None)
+            broker_mod.record_broker_order(
+                sym, "sell", order.get("status") or "submitted",
+                order_type=order.get("type") or "market",
+                qty=order.get("qty"), external_order_id=order.get("id"),
+                reason="PANEL_MANUAL_ORDER", raw_response=order.get("raw"),
+            )
+        return {k: v for k, v in order.items() if k != "raw"}
+    except ValueError as exc:
+        raise _unprocessable(exc)
+    except broker_mod.BrokerError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))

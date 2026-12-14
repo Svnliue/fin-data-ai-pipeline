@@ -6,19 +6,20 @@ import yfinance as yf
 from db import get_db_connection
 from config import get_active_symbols, BENCHMARK_SYMBOL, PRICE_PERIOD, STALE_DATA_MAX_DAYS
 from logger import get_logger
+from market_calendar import is_nyse_early_close
 
 log = get_logger("fetch_prices")
 NY_TZ = ZoneInfo("America/New_York")
 
 
 def _filter_incomplete_intraday_bar(df: pl.DataFrame, now_ny: datetime | None = None) -> pl.DataFrame:
-    """NYSE seansi acikken (09:30 - 16:05 ET) olusan yarim gunluk bugunku bari eler."""
+    """NYSE seansi acikken (normal 09:30-16:15 ET, erken kapanis 09:30-13:15 ET) olusan yarim gunluk bugunku bari eler."""
     if df.is_empty():
         return df
     now_ny = now_ny or datetime.now(NY_TZ)
     if now_ny.weekday() < 5:
         market_open = dt_time(9, 30)
-        market_close = dt_time(16, 5)
+        market_close = dt_time(13, 15) if is_nyse_early_close(now_ny.date()) else dt_time(16, 15)
         if market_open <= now_ny.time() < market_close:
             today_ny = now_ny.date()
             before_len = df.height
@@ -26,6 +27,30 @@ def _filter_incomplete_intraday_bar(df: pl.DataFrame, now_ny: datetime | None = 
             if df.height < before_len:
                 log.info(f"Seans acik ({now_ny.strftime('%H:%M ET')}): Yarim gunluk bugunku bar elendi.")
     return df
+
+
+def _sanitize_price_bars(df: pl.DataFrame, symbol: str = "", now_ny: datetime | None = None) -> pl.DataFrame:
+    """Bozuk fiyat barlarini (<=0 fiyat, high < low, negatif hacim veya bugunku 0 hacimli yarim bar) temizler."""
+    if df.is_empty():
+        return df
+    required = {"open_price", "high_price", "low_price", "close_price", "volume"}
+    if not required.issubset(set(df.columns)):
+        return df
+    before = df.height
+    cleaned = df.filter(
+        (pl.col("open_price") > 0)
+        & (pl.col("high_price") > 0)
+        & (pl.col("low_price") > 0)
+        & (pl.col("close_price") > 0)
+        & (pl.col("high_price") >= pl.col("low_price"))
+        & (pl.col("volume") >= 0)
+    )
+    today_ny = (now_ny or datetime.now(NY_TZ)).date()
+    cleaned = cleaned.filter(~((pl.col("price_date") == today_ny) & (pl.col("volume") == 0)))
+    dropped = before - cleaned.height
+    if dropped > 0:
+        log.warning(f"{symbol or 'PRICE'}: {dropped} bozuk veya 0 hacimli fiyat bari elendi.")
+    return cleaned
 
 
 def _check_trading_day_gaps(symbol: str, df: pl.DataFrame) -> None:
@@ -72,6 +97,7 @@ def fetch_with_retry(symbol: str, period: str, max_retries: int = 3) -> pl.DataF
             ]).drop_nulls()
 
             df = _filter_incomplete_intraday_bar(df)
+            df = _sanitize_price_bars(df, symbol=symbol)
             if not df.is_empty():
                 _check_trading_day_gaps(symbol, df)
                 last_date = df["price_date"].max()

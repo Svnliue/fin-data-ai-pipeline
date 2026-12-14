@@ -1,9 +1,10 @@
+import re
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 import yfinance as yf
 from db import get_db_connection
 from fetch_prices import get_target_symbols
-from config import EMBEDDING_MODEL, BENCHMARK_SYMBOL, get_active_asset_map
+from config import EMBEDDING_MODEL, BENCHMARK_SYMBOL, INCLUDE_BENCHMARK_NEWS, get_all_asset_map
 from news_relevance import alias_from_name, is_relevant
 from logger import get_logger
 
@@ -13,6 +14,12 @@ if TYPE_CHECKING:
 log = get_logger("fetch_news")
 
 
+def _normalize_title(title: str) -> str:
+    """Farkli URL'lerden gelen kopya/sendikasyon basliklarini yakalamak icin basligi normallestirir."""
+    cleaned = re.sub(r"[^a-z0-9\s]", " ", (title or "").lower())
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
 def _get_existing_urls(urls: list[str]) -> set[str]:
     if not urls:
         return set()
@@ -20,6 +27,24 @@ def _get_existing_urls(urls: list[str]) -> set[str]:
         with conn.cursor() as cur:
             cur.execute("SELECT url FROM market_news WHERE url = ANY(%s);", (urls,))
             return {row[0] for row in cur.fetchall()}
+
+
+def _get_recent_title_keys(symbol: str, lookback_days: int = 10) -> set[str]:
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT title
+                    FROM market_news
+                    WHERE symbol = %s
+                      AND COALESCE(published_at, created_at) >= NOW() - (%s * INTERVAL '1 day');
+                    """,
+                    (symbol, lookback_days),
+                )
+                return {_normalize_title(row[0]) for row in cur.fetchall() if row and row[0]}
+    except Exception:
+        return set()
 
 
 def _company_aliases(ticker) -> list[str]:
@@ -75,7 +100,21 @@ def fetch_news_for_symbol(symbol: str, model: "SentenceTransformer", asset_type:
         log.info(f"{symbol}: {skipped} alakasız haber atlandı.")
 
     existing_urls = _get_existing_urls([c["url"] for c in candidates])
-    new_items = [c for c in candidates if c["url"] not in existing_urls]
+    seen_titles = _get_recent_title_keys(symbol)
+    new_items = []
+    dup_titles = 0
+    for c in candidates:
+        if c["url"] in existing_urls:
+            continue
+        tkey = _normalize_title(c["title"])
+        if tkey and tkey in seen_titles:
+            dup_titles += 1
+            continue
+        if tkey:
+            seen_titles.add(tkey)
+        new_items.append(c)
+    if dup_titles:
+        log.info(f"{symbol}: {dup_titles} kopya başlık (farklı URL) elendi.")
     if not new_items:
         return 0
 
@@ -104,12 +143,14 @@ def main() -> int:
 
     log.info("Haber & Vektor ETL Boru Hatti Baslatildi (content kolonu + ::vector + Pre-Embed Dedupe)")
     model = SentenceTransformer(EMBEDDING_MODEL)
-    symbols = [s for s in get_target_symbols() if s != BENCHMARK_SYMBOL]
-    asset_map = get_active_asset_map()
+    target = get_target_symbols()
+    symbols = target if INCLUDE_BENCHMARK_NEWS else [s for s in target if s != BENCHMARK_SYMBOL]
+    asset_map = get_all_asset_map()
     total_inserted = 0
     for sym in symbols:
         try:
-            count = fetch_news_for_symbol(sym, model, asset_map.get(sym, "STOCK"))
+            atype = "SECTOR_ETF" if sym == BENCHMARK_SYMBOL else asset_map.get(sym, "STOCK")
+            count = fetch_news_for_symbol(sym, model, atype)
             total_inserted += count
             print(f"[HABER] {sym}: {count} yeni haber vektorlestirildi ve kaydedildi.")
         except Exception as exc:

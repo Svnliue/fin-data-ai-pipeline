@@ -8,3 +8,6 @@ __pycache__/
 logs/
 *.log
 .git/
+repomix-output.xml
+bruno/
+data/

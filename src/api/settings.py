@@ -4,7 +4,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-API_VERSION = "5.0.0"
+API_VERSION = "5.2.0"
 MIN_API_KEY_LENGTH = 16
 
 

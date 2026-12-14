@@ -15,14 +15,15 @@ def _build_conninfo() -> str:
         f"port={os.getenv('POSTGRES_PORT', '5433')} "
         f"dbname={os.getenv('POSTGRES_DB')} "
         f"user={os.getenv('POSTGRES_USER')} "
-        f"password={os.getenv('POSTGRES_PASSWORD')}"
+        f"password={os.getenv('POSTGRES_PASSWORD')} "
+        f"connect_timeout={os.getenv('POSTGRES_CONNECT_TIMEOUT', '5')}"
     )
 
 
 def get_pool() -> ConnectionPool:
     global _pool
     if _pool is None:
-        _pool = ConnectionPool(conninfo=_build_conninfo(), min_size=1, max_size=5, open=True)
+        _pool = ConnectionPool(conninfo=_build_conninfo(), min_size=1, max_size=5, timeout=5.0, open=True)
         atexit.register(_pool.close)
     return _pool
 

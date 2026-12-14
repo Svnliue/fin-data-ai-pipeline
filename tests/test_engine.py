@@ -92,7 +92,10 @@ def test_position_sizing_respects_max_cap():
         "vol_ratio": 1.3,
         "rs_vs_qqq_pct": 5.0,
     }
-    _, _, _, risk = generate_signal(row, asset_type="STOCK", sentiment=0.50, is_macro_bull=True)
+    _, _, _, risk = generate_signal(
+        row, asset_type="STOCK", sentiment=0.50, is_macro_bull=True,
+        available_cash=10000.0, effective_capital=10000.0,
+    )
     assert risk["shares"] == 25
     assert risk["position_usd"] <= 2500.0
 
@@ -410,10 +413,18 @@ def test_portfolio_cli_sell_calculates_realized_pnl(monkeypatch):
             pass
 
     monkeypatch.setattr(portfolio_cli, "get_db_connection", lambda: DummyConn())
-    portfolio_cli.sell_position("AAPL", 10.0, 115.0)
+    res = portfolio_cli.sell_position("AAPL", 10.0, 115.0)
     trade_inserts = [p for sql, p in executed_queries if "INSERT INTO trades" in sql]
     assert len(trade_inserts) == 1
-    assert float(trade_inserts[0][4]) == 150.0
+    # Brut $150.0 - cift yonlu komisyon ((100+115)*10*0.001 = $2.15) = $147.85
+    assert res["gross_pnl"] == 150.0
+    assert res["commission"] == 2.15
+    assert float(trade_inserts[0][4]) == 147.85
+
+    # Komisyonsuz secenekle brut == net
+    executed_queries.clear()
+    res_zero = portfolio_cli.sell_position("AAPL", 10.0, 115.0, commission_rate=0.0)
+    assert res_zero["realized_pnl"] == 150.0
 
 
 def test_format_report_message_renders_portfolio_positions():
@@ -636,11 +647,14 @@ def test_query_financial_rag_service_returns_structured_dict(monkeypatch):
 
     monkeypatch.setattr(rag_query, "get_embedding_model", lambda: object())
     monkeypatch.setattr(rag_query, "get_price_summary", lambda sym: {"symbol": sym, "end_close": 140.0})
+    monkeypatch.setattr(rag_query, "get_recent_signals_context", lambda sym, limit=5: [{"signal_date": "2026-12-12", "decision": "AL", "decision_code": "BUY", "score": 2.0, "close": 140.0, "stop_loss": 131.0, "take_profit": 155.0, "sentiment": 0.3}])
     monkeypatch.setattr(rag_query, "semantic_news_search", lambda model, q, symbol=None, top_k=3: [{"symbol": symbol, "title": "NVDA AI chip demand", "similarity": 0.89}])
 
     res = rag_query.query_financial_rag("chip demand?", symbol="nvda", top_k=2)
     assert res["symbol"] == "NVDA"
     assert res["price_summary"]["end_close"] == 140.0
+    assert res["latest_signal"]["decision_code"] == "BUY"
+    assert "NVDA" in res["guidance"]
     assert len(res["news"]) == 1
 
 

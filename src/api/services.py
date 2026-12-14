@@ -5,10 +5,14 @@ Yazma işlemleri (watchlist/portföy) portfolio_cli ve watchlist_cli içindeki d
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import polars as pl
+
 from api.settings import API_VERSION
 from app_state import load_state
 from config import BENCHMARK_SYMBOL, PORTFOLIO_CAPITAL, MAX_OPEN_POSITIONS
 from db import get_db_connection
+from indicators import add_technical_indicators
+from market_calendar import is_trading_day, trading_days_between
 
 
 def _iso(value) -> str | None:
@@ -43,34 +47,24 @@ def compute_regime(closes_desc: list[float]) -> dict:
     }
 
 
-def _weekdays_between(start_exclusive: date, end_inclusive: date) -> int:
-    """(start, end] aralığındaki hafta içi gün sayısı."""
-    n, d = 0, start_exclusive + timedelta(days=1)
-    while d <= end_inclusive:
-        if d.weekday() < 5:
-            n += 1
-        d += timedelta(days=1)
-    return n
-
-
 def compute_data_health(latest_price_date: date | None, today_ny: date) -> dict:
     """
-    Fiyat verisinin tazeliği. Beklenen son bar = bugünden önceki son hafta içi gün (seans henüz kapanmamış olabilir).
-    Resmî tatilleri bilmez; 1 günlük fark tolerans sayılır.
+    Fiyat verisinin tazeliği. Beklenen son bar = bugünden önceki son NYSE işlem günü
+    (hafta sonları ve NYSE resmî tatilleri atlanır; 1 işlem günü tolerans sayılır).
     """
     if latest_price_date is None:
         return {"status": "stale", "business_days_behind": None, "message": "Veritabanında hiç fiyat verisi yok."}
     expected = today_ny - timedelta(days=1)
-    while expected.weekday() >= 5:
+    while not is_trading_day(expected):
         expected -= timedelta(days=1)
-    behind = _weekdays_between(latest_price_date, expected) if latest_price_date < expected else 0
+    behind = trading_days_between(latest_price_date, expected) if latest_price_date < expected else 0
     if behind <= 1:
         return {"status": "ok", "business_days_behind": behind, "message": None}
     if behind == 2:
         return {"status": "warning", "business_days_behind": behind,
-                "message": f"Fiyat verisi {behind} iş günü geride (son bar {latest_price_date}). Tatil değilse veri akışını kontrol edin."}
+                "message": f"Fiyat verisi {behind} işlem günü geride (son bar {latest_price_date}). Veri akışını kontrol edin."}
     return {"status": "stale", "business_days_behind": behind,
-            "message": f"Fiyat verisi {behind} iş günü eski (son bar {latest_price_date}). Veri kaynağı (yfinance) sorunlu olabilir; sinyallere güvenmeyin."}
+            "message": f"Fiyat verisi {behind} işlem günü eski (son bar {latest_price_date}). Veri kaynağı (yfinance) sorunlu olabilir; sinyallere güvenmeyin."}
 
 
 def get_status(pipeline_job: dict | None = None, backtest_job: dict | None = None) -> dict:
@@ -173,8 +167,8 @@ def _signal_row_to_dict(r) -> dict:
 
 
 def latest_signals(decision_code: str | None = None, asset_type: str | None = None, limit: int = 200) -> list[dict]:
-    """Aktif izleme listesindeki her sembolün en son kayıtlı sinyali (güven skoruna göre sıralı)."""
-    conditions = ["w.is_active"]
+    """Aktif izleme listesindeki VE açık portföy pozisyonlarındaki her sembolün en son kayıtlı sinyali."""
+    conditions = ["(COALESCE(w.is_active, FALSE) OR p.symbol IS NOT NULL)"]
     params: list = []
     if decision_code:
         conditions.append("t.decision_code = %s")
@@ -188,9 +182,12 @@ def latest_signals(decision_code: str | None = None, asset_type: str | None = No
         FROM (
             SELECT DISTINCT ON (symbol) {_SIGNAL_COLUMNS}
             FROM signal_history
-            ORDER BY symbol, signal_date DESC
+            ORDER BY symbol, signal_date DESC,
+                     CASE WHEN COALESCE(signal_context, 'RADAR') = 'PORTFOLIO' THEN 0 ELSE 1 END,
+                     id DESC
         ) t
-        JOIN watchlist w ON w.symbol = t.symbol
+        LEFT JOIN watchlist w ON w.symbol = t.symbol
+        LEFT JOIN portfolio_positions p ON p.symbol = t.symbol
         WHERE {' AND '.join(conditions)}
         ORDER BY t.confidence_score DESC NULLS LAST, t.symbol
         LIMIT %s;
@@ -207,7 +204,7 @@ def signal_history(symbol: str, limit: int = 60) -> list[dict]:
         SELECT {_SIGNAL_COLUMNS}, outcome_5d_pct::float, outcome_10d_pct::float
         FROM signal_history
         WHERE symbol = %s
-        ORDER BY signal_date DESC
+        ORDER BY signal_date DESC, id DESC
         LIMIT %s;
     """
     with get_db_connection() as conn:
@@ -223,15 +220,101 @@ def signal_history(symbol: str, limit: int = 60) -> list[dict]:
     return out
 
 
+def symbol_news(symbol: str, days: int = 14, limit: int = 10) -> list[dict]:
+    """Sembolun son haber basliklarini ve FinBERT skorlarini dondurur."""
+    query = """
+        SELECT title, content, url, finbert_score::float, COALESCE(published_at, created_at) AS pub_ts
+        FROM market_news
+        WHERE symbol = %s
+          AND COALESCE(published_at, created_at) >= NOW() - (%s * INTERVAL '1 day')
+        ORDER BY COALESCE(published_at, created_at) DESC
+        LIMIT %s;
+    """
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(query, (symbol, max(1, min(int(days), 90)), max(1, min(int(limit), 50))))
+            rows = cur.fetchall()
+    return [
+        {
+            "title": r[0],
+            "summary": (r[1] or "")[:240],
+            "url": r[2],
+            "score": round(float(r[3]), 3) if r[3] is not None else None,
+            "published_at": _iso(r[4]),
+        }
+        for r in rows
+    ]
+
+
+def symbol_chart_data(symbol: str, days: int = 90) -> dict:
+    """Sembol icin fiyat + SMA20/50/200 + RSI serisi, son sinyal gecmisi ve son haberler."""
+    fetch_bars = max(220, min(int(days), 365) + 200)
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT price_date,
+                       open_price::float AS open,
+                       high_price::float AS high,
+                       low_price::float AS low,
+                       close_price::float AS close,
+                       volume::float AS volume
+                FROM market_prices
+                WHERE symbol = %s
+                ORDER BY price_date DESC
+                LIMIT %s;
+                """,
+                (symbol, fetch_bars),
+            )
+            price_rows = list(reversed(cur.fetchall()))
+
+    series: list[dict] = []
+    if price_rows:
+        df = pl.DataFrame(
+            [(symbol, *r) for r in price_rows],
+            schema=["symbol", "price_date", "open", "high", "low", "close", "volume"],
+            orient="row",
+        )
+        ind = add_technical_indicators(df).tail(max(10, min(int(days), 365)))
+        for r in ind.iter_rows(named=True):
+            series.append({
+                "date": _iso(r["price_date"]),
+                "open": round(float(r["open"]), 2),
+                "high": round(float(r["high"]), 2),
+                "low": round(float(r["low"]), 2),
+                "close": round(float(r["close"]), 2),
+                "volume": int(r["volume"]),
+                "sma_20": round(float(r["sma_20"]), 2) if r.get("sma_20") is not None else None,
+                "sma_50": round(float(r["sma_50"]), 2) if r.get("sma_50") is not None else None,
+                "sma_200": round(float(r["sma_200"]), 2) if r.get("sma_200") is not None else None,
+                "rsi_14": round(float(r["rsi_14"]), 1) if r.get("rsi_14") is not None else None,
+            })
+
+    hist = signal_history(symbol, limit=15)
+    news = symbol_news(symbol, days=14, limit=8)
+    return {
+        "symbol": symbol,
+        "days": len(series),
+        "prices": series,
+        "latest_signal": hist[0] if hist else None,
+        "history": hist,
+        "news": news,
+    }
+
+
 def forward_test_stats() -> list[dict]:
-    """İleri test: karar koduna göre 5g/10g sonuç ortalaması ve isabet oranı."""
+    """İleri test: karar koduna göre 5g/10g sonuç ortalaması, QQQ alpha ve TP1/SL isabet oranı."""
     query = """
         SELECT decision_code,
                COUNT(*),
                COUNT(outcome_5d_pct), AVG(outcome_5d_pct)::float, AVG((outcome_5d_pct > 0)::int)::float,
-               COUNT(outcome_10d_pct), AVG(outcome_10d_pct)::float, AVG((outcome_10d_pct > 0)::int)::float
+               COUNT(outcome_10d_pct), AVG(outcome_10d_pct)::float, AVG((outcome_10d_pct > 0)::int)::float,
+               AVG(outcome_5d_excess_pct)::float, AVG(outcome_10d_excess_pct)::float,
+               COUNT(*) FILTER (WHERE outcome_hit = 'TP1'),
+               COUNT(*) FILTER (WHERE outcome_hit = 'SL')
         FROM signal_history
         WHERE decision_code IS NOT NULL
+          AND COALESCE(signal_context, 'RADAR') = 'RADAR'
         GROUP BY decision_code
         ORDER BY decision_code;
     """
@@ -249,6 +332,10 @@ def forward_test_stats() -> list[dict]:
             "evaluated_10d": r[5],
             "avg_10d_pct": r[6],
             "hit_rate_10d": r[7],
+            "avg_5d_excess_pct": r[8] if len(r) > 8 else None,
+            "avg_10d_excess_pct": r[9] if len(r) > 9 else None,
+            "tp1_hits": r[10] if len(r) > 10 else 0,
+            "sl_hits": r[11] if len(r) > 11 else 0,
         }
         for r in rows
     ]

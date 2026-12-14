@@ -96,16 +96,89 @@ def get_embedding_model() -> "SentenceTransformer":
     return _EMBED_MODEL
 
 
+def get_recent_signals_context(symbol: str, limit: int = 5) -> list[dict]:
+    """Sembolun son kayitli sinyallerini dondurur; DB hatasinda bos liste."""
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT signal_date, decision, decision_code, confidence_score::float,
+                           close_price::float, stop_loss::float, take_profit::float, finbert_score::float
+                    FROM signal_history
+                    WHERE symbol = %s
+                    ORDER BY signal_date DESC, id DESC
+                    LIMIT %s;
+                    """,
+                    (symbol, int(limit)),
+                )
+                rows = cur.fetchall()
+        return [
+            {
+                "signal_date": str(r[0]),
+                "decision": r[1],
+                "decision_code": r[2],
+                "score": r[3],
+                "close": r[4],
+                "stop_loss": r[5],
+                "take_profit": r[6],
+                "sentiment": r[7],
+            }
+            for r in rows
+        ]
+    except Exception:
+        return []
+
+
+def build_guidance_summary(
+    symbol: str | None,
+    price_summary: dict | None,
+    recent_signals: list[dict],
+    news_hits: list[dict],
+) -> str:
+    """Teknik ozet, son sinyaller ve en alakali haberlerden deterministik Turkce yol gosterici ozet uretir."""
+    parts: list[str] = []
+    if symbol and recent_signals:
+        latest = recent_signals[0]
+        parts.append(
+            f"{symbol} son karar ({latest['signal_date']}): {latest['decision']} "
+            f"(Skor: {latest['score']:+.2f}, Stop: ${latest['stop_loss']:.2f}, Hedef: ${latest['take_profit']:.2f})."
+            if latest.get("score") is not None and latest.get("stop_loss") is not None and latest.get("take_profit") is not None
+            else f"{symbol} son karar ({latest['signal_date']}): {latest['decision']}."
+        )
+        if len(recent_signals) >= 2:
+            prev_scores = [s["score"] for s in recent_signals[:3] if s.get("score") is not None]
+            if len(prev_scores) >= 2:
+                delta = prev_scores[0] - prev_scores[-1]
+                trend_txt = "güçleniyor" if delta >= 0.5 else ("zayıflıyor" if delta <= -0.5 else "yatay seyrediyor")
+                parts.append(f"Son {len(prev_scores)} seanslık sinyal skoru {trend_txt} ({prev_scores[-1]:+.2f} → {prev_scores[0]:+.2f}).")
+    if price_summary:
+        parts.append(
+            f"Fiyat özeti ({price_summary.get('trading_days', 0)} gün): "
+            f"Son ${price_summary.get('end_close')} (Dönem değişimi {price_summary.get('pct_change', 0):+.2f}%, "
+            f"Dip ${price_summary.get('min_low')} / Zirve ${price_summary.get('max_high')})."
+        )
+    if news_hits:
+        parts.append(f"Sorunuzla en ilişkili {len(news_hits)} haber bulundu; en yakın başlık: \"{news_hits[0].get('title', '')}\".")
+    else:
+        parts.append("Veritabanında bu sorguyla eşleşen yakın tarihli haber bulunamadı.")
+    return " ".join(parts)
+
+
 def query_financial_rag(question: str, symbol: str | None = None, top_k: int = 3) -> dict:
     """FastAPI ve CLI tarafindan cagrilabilen yapilandirilmis RAG sorgu servisi."""
     clean_sym = symbol.strip().upper() if symbol and symbol.strip() else None
     model = get_embedding_model()
     price_summary = get_price_summary(clean_sym) if clean_sym else None
+    recent_signals = get_recent_signals_context(clean_sym, limit=5) if clean_sym else []
     news_hits = semantic_news_search(model, question.strip(), symbol=clean_sym, top_k=top_k)
     return {
         "question": question.strip(),
         "symbol": clean_sym,
         "price_summary": price_summary,
+        "latest_signal": recent_signals[0] if recent_signals else None,
+        "recent_signals": recent_signals,
+        "guidance": build_guidance_summary(clean_sym, price_summary, recent_signals, news_hits),
         "news": news_hits,
     }
 

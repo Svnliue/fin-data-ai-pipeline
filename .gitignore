@@ -9,7 +9,6 @@ data/*
 .venv/
 __pycache__/
 *.pyc
-.venv/
 logs/
 .pytest_cache/
 repomix-output.xml

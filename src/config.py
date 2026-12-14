@@ -9,8 +9,18 @@ DEFAULT_ASSET_MAP = {
     "AAPL": "STOCK",
     "NVDA": "STOCK",
     "MSFT": "STOCK",
+    "JPM": "STOCK",
+    "LLY": "STOCK",
+    "COST": "STOCK",
+    "CAT": "STOCK",
     "GLD": "COMMODITY",
+    "SLV": "COMMODITY",
     "XLE": "SECTOR_ETF",
+    "XLF": "SECTOR_ETF",
+    "XLV": "SECTOR_ETF",
+    "XLI": "SECTOR_ETF",
+    "XLP": "SECTOR_ETF",
+    "IEF": "SECTOR_ETF",
     "IREX": "LEVERAGED",
 }
 DEFAULT_SYMBOLS = list(DEFAULT_ASSET_MAP.keys())
@@ -38,7 +48,20 @@ STRONG_BUY_SCORE_THRESHOLD = float(os.getenv("STRONG_BUY_SCORE_THRESHOLD", "2.25
 CB_PEAK_LOOKBACK_DAYS = int(os.getenv("CB_PEAK_LOOKBACK_DAYS", "60"))
 # Hipotez bayragi: True ise TP-1 sonrasi kalan yarim pozisyon TP-2 ile kapatilmaz, sadece trailing stop ile tasinir.
 RUNNER_AFTER_TP1 = os.getenv("RUNNER_AFTER_TP1", "false").strip().lower() in ("1", "true", "yes")
-SCHEDULE_TIME = os.getenv("SCHEDULE_TIME", "16:15")
+ALLOW_FRACTIONAL_SHARES = os.getenv("ALLOW_FRACTIONAL_SHARES", "true").strip().lower() in ("1", "true", "yes")
+MAX_EXTENSION_ATR = float(os.getenv("MAX_EXTENSION_ATR", "3.0"))  # Fiyat SMA20'den bu kadar ATR yukaridacsa asiri uzama kilidi
+MACRO_HYSTERESIS_PCT = float(os.getenv("MACRO_HYSTERESIS_PCT", "0.01"))  # QQQ SMA200 histerezis bandi (%1)
+FINBERT_SCORE_WEIGHT = float(os.getenv("FINBERT_SCORE_WEIGHT", "0.75"))  # FinBERT teyit agirligi (teknik trendi tek basina ezmez)
+INCLUDE_BENCHMARK_NEWS = os.getenv("INCLUDE_BENCHMARK_NEWS", "true").strip().lower() in ("1", "true", "yes")
+SCHEDULE_TIME = os.getenv("SCHEDULE_TIME", "16:30")
+
+# Broker / Paper Trading (Alpaca Paper API varsayilan olarak guvenli paper URL kullanir)
+BROKER_MODE = os.getenv("BROKER_MODE", "none").strip().lower()  # none | alpaca
+AUTO_TRADE_ENABLED = os.getenv("AUTO_TRADE_ENABLED", "false").strip().lower() in ("1", "true", "yes")
+ALPACA_API_KEY = os.getenv("ALPACA_API_KEY", "").strip()
+ALPACA_SECRET_KEY = os.getenv("ALPACA_SECRET_KEY", "").strip()
+ALPACA_BASE_URL = os.getenv("ALPACA_BASE_URL", "https://paper-api.alpaca.markets").strip().rstrip("/")
+ALPACA_ALLOW_LIVE = os.getenv("ALPACA_ALLOW_LIVE", "false").strip().lower() in ("1", "true", "yes")
 
 ASSET_PROFILES = {
     "STOCK": {

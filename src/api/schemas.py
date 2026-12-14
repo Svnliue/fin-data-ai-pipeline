@@ -32,3 +32,12 @@ class RagRequest(BaseModel):
 class PipelineRunRequest(BaseModel):
     skip_fetch: bool = False
     notify: bool = False
+
+
+class BrokerOrderRequest(BaseModel):
+    symbol: str = Field(min_length=1, max_length=10, examples=["NVDA"])
+    side: str = Field(pattern="^(buy|sell)$", examples=["buy"])
+    qty: float | None = Field(default=None, gt=0, description="Hisse adedi (notional verilmezse)")
+    notional: float | None = Field(default=None, ge=1.0, description="Dolar tutarı (örn. 100 = $100'lık alım)")
+    stop_loss: float | None = Field(default=None, gt=0, description="Tam adetli alımda OTO GTC stop-loss fiyatı")
+    close_all: bool = Field(default=False, description="Satışta tüm pozisyonu kapat")

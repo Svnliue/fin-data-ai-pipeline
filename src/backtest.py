@@ -15,6 +15,7 @@ from config import (
     MAX_SAME_GROUP_POSITIONS,
     COMMISSION_RATE,
     SLIPPAGE_RATE,
+    MACRO_HYSTERESIS_PCT,
 )
 from indicators import add_technical_indicators
 from signal_engine import load_prices_df, generate_signal, evaluate_held_position
@@ -137,8 +138,9 @@ def _advance_position(pos: dict, r: dict, dt: date, asset_type: str):
         return None, cash_delta + proceeds, pnl
 
     # 3. Kapanista CANLI pozisyon karar motorunu calistir
+    held_macro_bull = bool(r.get("macro_bull", r.get("qqq_bull", True)))
     decision, _, _, risk = evaluate_held_position(
-        r, pos, asset_type, 0.0, min_news_score=0.0, days_to_earnings=None, as_of_date=dt
+        r, pos, asset_type, 0.0, min_news_score=0.0, days_to_earnings=None, as_of_date=dt, is_macro_bull=held_macro_bull
     )
     pos["stop_loss"] = max(pos["stop_loss"], risk["stop_loss"])  # canli: GREATEST(stop_loss, yeni_stop)
     if _is_full_exit(decision):
@@ -318,11 +320,22 @@ def _summarize_exit_reasons(records: list[tuple[str, float]]) -> dict[str, dict]
 
 def _prepare_all_symbols(raw_df: pl.DataFrame, asset_map: dict[str, str]) -> tuple[dict[str, list[dict]], dict]:
     qqq_df = raw_df.filter(pl.col("symbol") == BENCHMARK_SYMBOL).sort("price_date")
-    qqq_ind = add_technical_indicators(qqq_df).with_columns(
-        (pl.col("close") >= pl.col("sma_200")).fill_null(False).alias("macro_bull")
-    )
+    qqq_ind = add_technical_indicators(qqq_df)
     qqq_ret_df = qqq_ind.select(["price_date", pl.col("ret_20d").alias("qqq_ret_20d")])
-    qqq_bull_map = dict(zip(qqq_ind["price_date"].to_list(), qqq_ind["macro_bull"].to_list()))
+    band = max(0.0, float(MACRO_HYSTERESIS_PCT))
+    qqq_bull_map: dict = {}
+    is_bull: bool | None = None
+    for dt_val, c, s in zip(qqq_ind["price_date"].to_list(), qqq_ind["close"].to_list(), qqq_ind["sma_200"].to_list()):
+        if s is None or c is None:
+            qqq_bull_map[dt_val] = False
+            continue
+        if is_bull is None:
+            is_bull = c >= s
+        elif not is_bull and c > s * (1.0 + band):
+            is_bull = True
+        elif is_bull and c < s * (1.0 - band):
+            is_bull = False
+        qqq_bull_map[dt_val] = bool(is_bull)
 
     prepared = {}
     for sym in asset_map.keys():

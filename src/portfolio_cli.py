@@ -7,10 +7,13 @@ from logger import get_logger
 from config import (
     ASSET_PROFILES,
     BREAKEVEN_BUFFER,
+    COMMISSION_RATE,
     PORTFOLIO_CAPITAL,
     MAX_OPEN_POSITIONS,
+    MAX_SAME_GROUP_POSITIONS,
     get_all_asset_map,
 )
+from indicators import add_technical_indicators
 from watchlist_cli import add_symbol, validate_symbol
 
 log = get_logger("portfolio_cli")
@@ -22,12 +25,18 @@ class PositionNotFoundError(LookupError):
 
 
 def _get_latest_atr(symbol: str, fallback_price: float) -> float:
+    """Canli sinyal motoruyla ayni Wilder RMA (alpha=1/14) ATR hesabini kullanir."""
     query = """
-        SELECT high_price::float AS high, low_price::float AS low, close_price::float AS close
+        SELECT price_date,
+               open_price::float AS open,
+               high_price::float AS high,
+               low_price::float AS low,
+               close_price::float AS close,
+               volume::float AS volume
         FROM market_prices
         WHERE symbol = %s
         ORDER BY price_date DESC
-        LIMIT 20;
+        LIMIT 60;
     """
     try:
         with get_db_connection() as conn:
@@ -36,17 +45,15 @@ def _get_latest_atr(symbol: str, fallback_price: float) -> float:
                 rows = cur.fetchall()
         if len(rows) >= 15:
             rows = list(reversed(rows))
-            df = pl.DataFrame(rows, schema=["high", "low", "close"], orient="row")
-            df = df.with_columns(
-                pl.max_horizontal([
-                    pl.col("high") - pl.col("low"),
-                    (pl.col("high") - pl.col("close").shift(1)).abs(),
-                    (pl.col("low") - pl.col("close").shift(1)).abs(),
-                ]).alias("tr")
+            df = pl.DataFrame(
+                [(symbol, *r) for r in rows],
+                schema=["symbol", "price_date", "open", "high", "low", "close", "volume"],
+                orient="row",
             )
-            atr = df["tr"].tail(14).mean()
-            if atr and atr > 0:
-                return round(float(atr), 4)
+            ind = add_technical_indicators(df)
+            atr = ind["atr_14"].drop_nulls().tail(1)
+            if atr.len() > 0 and float(atr[0]) > 0:
+                return round(float(atr[0]), 4)
     except Exception as exc:
         log.error(f"{symbol} ATR hesaplanamadı, %2 fallback kullanılıyor: {exc}")
     return round(fallback_price * 0.02, 4)
@@ -136,12 +143,19 @@ def buy_position(symbol: str, shares: float, entry_price: float, entry_date_str:
             if sym not in open_rows and len(open_rows) >= MAX_OPEN_POSITIONS:
                 raise ValueError(f"Maksimum açık pozisyon limitine ({MAX_OPEN_POSITIONS}) ulaşıldı.")
 
+            if sym not in open_rows:
+                same_group = sum(1 for p_sym in open_rows if all_assets.get(p_sym, "STOCK") == atype)
+                if same_group >= MAX_SAME_GROUP_POSITIONS:
+                    raise ValueError(
+                        f"{atype} grup limitine ({same_group}/{MAX_SAME_GROUP_POSITIONS}) ulaşıldı."
+                    )
+
             action = "added" if sym in open_rows else "opened"
             if sym in open_rows:
                 old_shares, old_px, old_sl = open_rows[sym]
                 new_shares = old_shares + shares
                 avg_px = ((old_shares * old_px) + (shares * entry_price)) / new_shares
-                # Yukselmis trailing stop averaj aliminda asagi cekilmez
+                # Yukselmis trailing stop averaj aliminda asagi cekilmez; yeni maliyetle TP1 yeniden acilir
                 new_sl = round(max(old_sl, avg_px - (profile["sl_atr"] * atr)), 4)
                 tp1 = round(avg_px + (profile["tp1_atr"] * atr), 4)
                 tp2 = round(avg_px + (profile["tp2_atr"] * atr), 4)
@@ -150,6 +164,7 @@ def buy_position(symbol: str, shares: float, entry_price: float, entry_date_str:
                     UPDATE portfolio_positions
                     SET shares = %s, entry_price = %s, initial_atr = %s,
                         stop_loss = %s, tp1 = %s, tp2 = %s,
+                        scaled_out = FALSE,
                         updated_at = CURRENT_TIMESTAMP
                     WHERE symbol = %s;
                     """,
@@ -184,7 +199,13 @@ def buy_position(symbol: str, shares: float, entry_price: float, entry_date_str:
     }
 
 
-def sell_position(symbol: str, shares: float | None = None, exit_price: float | None = None, reason: str = "MANUAL_SELL") -> dict:
+def sell_position(
+    symbol: str,
+    shares: float | None = None,
+    exit_price: float | None = None,
+    reason: str = "MANUAL_SELL",
+    commission_rate: float = COMMISSION_RATE,
+) -> dict:
     sym = validate_symbol(symbol)
     if shares is not None and shares <= 0:
         raise ValueError("Satış adedi 0'dan büyük olmalıdır.")
@@ -207,7 +228,10 @@ def sell_position(symbol: str, shares: float | None = None, exit_price: float | 
                 exit_price = px_row[0] if px_row else entry_px
 
             sold_shares = old_shares if (shares is None or shares >= old_shares) else shares
-            realized_pnl = round((exit_price - entry_px) * sold_shares, 4)
+            gross_pnl = round((exit_price - entry_px) * sold_shares, 4)
+            fee_rate = max(0.0, float(commission_rate or 0.0))
+            commission = round(((entry_px + exit_price) * sold_shares) * fee_rate, 4)
+            realized_pnl = round(gross_pnl - commission, 4)
 
             cur.execute(
                 """
@@ -220,7 +244,7 @@ def sell_position(symbol: str, shares: float | None = None, exit_price: float | 
             closed_fully = sold_shares >= old_shares
             if closed_fully:
                 cur.execute("DELETE FROM portfolio_positions WHERE symbol = %s;", (sym,))
-                log.info(f"{sym} pozisyonu kapatıldı | Realized PnL: ${realized_pnl:+.2f}")
+                log.info(f"{sym} pozisyonu kapatıldı | Net Realized PnL: ${realized_pnl:+.2f} (Komisyon: ${commission:.2f})")
             else:
                 cur.execute(
                     """
@@ -231,13 +255,15 @@ def sell_position(symbol: str, shares: float | None = None, exit_price: float | 
                     """,
                     (old_shares - sold_shares, round(entry_px * BREAKEVEN_BUFFER, 4), sym),
                 )
-                log.info(f"{sym} kısmi satış ({sold_shares} adet) | Realized PnL: ${realized_pnl:+.2f} | Stop maliyete çekildi")
+                log.info(f"{sym} kısmi satış ({sold_shares} adet) | Net Realized PnL: ${realized_pnl:+.2f} | Stop maliyete çekildi")
         conn.commit()
     return {
         "symbol": sym,
         "sold_shares": sold_shares,
         "remaining_shares": 0.0 if closed_fully else round(old_shares - sold_shares, 4),
         "exit_price": exit_price,
+        "gross_pnl": gross_pnl,
+        "commission": commission,
         "realized_pnl": realized_pnl,
         "closed_fully": closed_fully,
     }

@@ -55,8 +55,18 @@ INSERT INTO watchlist (symbol, asset_type, is_active) VALUES
     ('AAPL', 'STOCK', TRUE),
     ('NVDA', 'STOCK', TRUE),
     ('MSFT', 'STOCK', TRUE),
+    ('JPM', 'STOCK', TRUE),
+    ('LLY', 'STOCK', TRUE),
+    ('COST', 'STOCK', TRUE),
+    ('CAT', 'STOCK', TRUE),
     ('GLD', 'COMMODITY', TRUE),
+    ('SLV', 'COMMODITY', TRUE),
     ('XLE', 'SECTOR_ETF', TRUE),
+    ('XLF', 'SECTOR_ETF', TRUE),
+    ('XLV', 'SECTOR_ETF', TRUE),
+    ('XLI', 'SECTOR_ETF', TRUE),
+    ('XLP', 'SECTOR_ETF', TRUE),
+    ('IEF', 'SECTOR_ETF', TRUE),
     ('IREX', 'LEVERAGED', TRUE)
 ON CONFLICT (symbol) DO NOTHING;
 

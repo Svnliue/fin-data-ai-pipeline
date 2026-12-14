@@ -1,124 +1,457 @@
 <!doctype html>
-<html lang="tr">
+<html lang="tr" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Alpha Engine Panel</title>
+<title>Alpha Engine — Kantitatif Karar Masası</title>
 <style>
-:root{
-  --bg:#f5f6f8; --card:#ffffff; --ink:#1b1f27; --muted:#667085; --line:#e3e6ec;
-  --green:#16794a; --green-bg:#e3f4ea; --amber:#9a5b00; --amber-bg:#fdf0d5;
-  --red:#b42318; --red-bg:#fde7e4; --gray:#475467; --gray-bg:#eceff3; --blue:#1d4ed8; --blue-bg:#e4ecfd;
+:root, :root[data-theme="dark"]{
+  --bg:#090b10;
+  --surface:#10131a;
+  --surface-2:#161b24;
+  --surface-3:#1d2432;
+  --border:rgba(255,255,255,0.08);
+  --border-strong:rgba(255,255,255,0.16);
+  --ink:#f1f5f9;
+  --ink-2:#94a3b8;
+  --muted:#64748b;
+  --accent:#3b82f6;
+  --accent-soft:rgba(59,130,246,0.14);
+  --green:#10b981;
+  --green-soft:rgba(16,185,129,0.14);
+  --red:#ef4444;
+  --red-soft:rgba(239,68,68,0.14);
+  --amber:#f59e0b;
+  --amber-soft:rgba(245,158,11,0.14);
+  --gray:#94a3b8;
+  --gray-soft:rgba(148,163,184,0.12);
+  --shadow:0 1px 2px rgba(0,0,0,0.45);
 }
-@media (prefers-color-scheme: dark){
-  :root:not([data-theme="light"]){
-    --bg:#0f1218; --card:#171b23; --ink:#e8ebf0; --muted:#98a2b3; --line:#2a303b;
-    --green:#5fd39a; --green-bg:#12301f; --amber:#f2b84b; --amber-bg:#35280d;
-    --red:#ff8a80; --red-bg:#3a1714; --gray:#b4bdcb; --gray-bg:#232936; --blue:#8fb0ff; --blue-bg:#17233f;
-  }
-}
-:root[data-theme="dark"]{
-  --bg:#0f1218; --card:#171b23; --ink:#e8ebf0; --muted:#98a2b3; --line:#2a303b;
-  --green:#5fd39a; --green-bg:#12301f; --amber:#f2b84b; --amber-bg:#35280d;
-  --red:#ff8a80; --red-bg:#3a1714; --gray:#b4bdcb; --gray-bg:#232936; --blue:#8fb0ff; --blue-bg:#17233f;
+:root[data-theme="light"]{
+  --bg:#f4f5f7;
+  --surface:#ffffff;
+  --surface-2:#f8fafc;
+  --surface-3:#eef2f6;
+  --border:#e2e8f0;
+  --border-strong:#cbd5e1;
+  --ink:#0f172a;
+  --ink-2:#475569;
+  --muted:#64748b;
+  --accent:#2563eb;
+  --accent-soft:rgba(37,99,235,0.10);
+  --green:#059669;
+  --green-soft:rgba(5,150,105,0.10);
+  --red:#dc2626;
+  --red-soft:rgba(220,38,38,0.10);
+  --amber:#d97706;
+  --amber-soft:rgba(217,119,6,0.12);
+  --gray:#475569;
+  --gray-soft:rgba(100,116,139,0.10);
+  --shadow:0 1px 3px rgba(15,23,42,0.06);
 }
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-.wrap{max-width:1180px;margin:0 auto;padding:16px}
-header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:16px}
-h1{font-size:20px;margin:0}
-h2{font-size:16px;margin:0 0 10px}
-.sub{color:var(--muted);font-size:13px}
-.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));margin-bottom:16px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
-.big{font-size:22px;font-weight:650;margin:2px 0}
-.kv{display:flex;justify-content:space-between;gap:8px;font-size:13px;padding:2px 0}
-.kv span:first-child{color:var(--muted)}
-.chip{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap}
-.c-green{background:var(--green-bg);color:var(--green)} .c-amber{background:var(--amber-bg);color:var(--amber)}
-.c-red{background:var(--red-bg);color:var(--red)} .c-gray{background:var(--gray-bg);color:var(--gray)} .c-blue{background:var(--blue-bg);color:var(--blue)}
-.up{color:var(--green)} .down{color:var(--red)}
-button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:6px 12px;border-radius:8px;cursor:pointer}
-button:hover{border-color:var(--blue)} button:disabled{opacity:.5;cursor:default}
-button.primary{background:var(--blue);color:#fff;border-color:var(--blue)}
-@media (prefers-color-scheme: dark){:root:not([data-theme="light"]) button.primary{color:#0f1218}}
-:root[data-theme="dark"] button.primary{color:#0f1218}
-input{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);min-width:240px}
-.filters{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
-.filters button[aria-pressed="true"]{background:var(--blue-bg);border-color:var(--blue);color:var(--blue)}
-.tablewrap{overflow-x:auto}
-table{border-collapse:collapse;width:100%;font-size:14px}
-th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
-th{font-size:12px;color:var(--muted);font-weight:600}
-td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
-tr.row{cursor:pointer} tr.row:hover td{background:var(--gray-bg)}
-tr.detail td{white-space:normal;background:var(--gray-bg)}
-.detail ul{margin:4px 0 8px;padding-left:18px}
-.detail .cols{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
-.note{font-size:12px;color:var(--muted);margin-top:8px}
-.banner{padding:10px 12px;border-radius:10px;margin-bottom:12px;font-size:14px}
-#login{max-width:460px;margin:12vh auto}
-#login .card{display:grid;gap:10px}
+body{
+  margin:0;
+  background:var(--bg);
+  color:var(--ink);
+  font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;
+  -webkit-font-smoothing:antialiased;
+  transition:background-color .25s ease,color .25s ease;
+}
+.topbar,.card,.subcard,.login-box,button,input,select,tr.detail td,.toast-item{
+  transition:background-color .22s ease,color .22s ease,border-color .22s ease;
+}
+.icon-btn{
+  width:32px;height:30px;padding:0;display:inline-grid;place-items:center;
+}
+.icon-btn svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.mono{font-family:ui-monospace,SFMono-Regular,"Cascadia Code",Consolas,monospace;font-variant-numeric:tabular-nums}
 .hidden{display:none!important}
-svg text{fill:var(--muted);font-size:11px}
-footer{color:var(--muted);font-size:12px;margin:20px 0 8px;text-align:center}
-:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+
+/* Login */
+#login{min-height:100vh;display:grid;place-items:center;padding:24px}
+.login-box{
+  width:100%;max-width:400px;background:var(--surface);border:1px solid var(--border);
+  border-radius:14px;padding:28px;box-shadow:var(--shadow);display:grid;gap:14px;
+}
+.login-box h1{margin:0;font-size:20px;letter-spacing:-0.02em}
+
+/* Top Navbar */
+.topbar{
+  position:sticky;top:0;z-index:30;
+  background:color-mix(in srgb, var(--bg) 86%, transparent);
+  backdrop-filter:blur(10px);
+  border-bottom:1px solid var(--border);
+}
+.topbar-in{
+  max-width:1280px;margin:0 auto;padding:12px 20px;
+  display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+}
+.brand{display:flex;align-items:center;gap:10px}
+.logo{
+  width:30px;height:30px;border-radius:8px;background:var(--accent-soft);
+  border:1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  display:grid;place-items:center;color:var(--accent);font-weight:700;font-size:14px;
+}
+.brand-title{font-weight:650;font-size:15px;letter-spacing:-0.01em;display:flex;align-items:center;gap:8px}
+.ver{font-size:11px;padding:1px 6px;border-radius:6px;background:var(--surface-2);border:1px solid var(--border);color:var(--ink-2)}
+.live-pills{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.top-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+
+/* Shell & Tabs */
+.wrap{max-width:1280px;margin:0 auto;padding:18px 20px 36px}
+.tabs{
+  display:flex;gap:4px;border-bottom:1px solid var(--border);margin-bottom:18px;overflow-x:auto;
+}
+.tab-btn{
+  background:none;border:none;border-bottom:2px solid transparent;border-radius:0;
+  padding:10px 14px;color:var(--ink-2);font-weight:500;font-size:13.5px;
+  display:inline-flex;align-items:center;gap:7px;white-space:nowrap;cursor:pointer;
+  transition:color .15s,border-color .15s;
+}
+.tab-btn:hover{color:var(--ink);border-color:var(--border-strong)}
+.tab-btn.active{color:var(--ink);border-bottom-color:var(--accent);font-weight:600}
+.tab-count{
+  font-size:11px;padding:1px 6px;border-radius:999px;background:var(--surface-2);color:var(--ink-2);
+}
+.tab-btn.active .tab-count{background:var(--accent-soft);color:var(--accent)}
+
+/* Cards & Grids */
+.kpi-grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));margin-bottom:16px}
+.two-col{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));margin-bottom:16px}
+.card{
+  background:var(--surface);border:1px solid var(--border);border-radius:12px;
+  padding:16px 18px;box-shadow:var(--shadow);margin-bottom:16px;
+}
+.two-col .card, .kpi-grid .card{margin-bottom:0}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.card-title{font-size:14.5px;font-weight:600;margin:0;letter-spacing:-0.01em}
+.kpi-label{font-size:12px;color:var(--ink-2);display:flex;align-items:center;justify-content:space-between;gap:6px}
+.kpi-val{font-size:22px;font-weight:650;letter-spacing:-0.02em;margin:6px 0 4px}
+.kpi-sub{font-size:12px;color:var(--muted);display:flex;gap:10px;flex-wrap:wrap}
+.sub{color:var(--ink-2);font-size:12.5px}
+.muted{color:var(--muted);font-size:12px}
+
+/* Chips & Indicators */
+.chip{
+  display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:6px;
+  font-size:11.5px;font-weight:600;white-space:nowrap;letter-spacing:0.01em;
+}
+.dot{width:7px;height:7px;border-radius:50%;display:inline-block;background:currentColor}
+.c-green{background:var(--green-soft);color:var(--green)}
+.c-red{background:var(--red-soft);color:var(--red)}
+.c-amber{background:var(--amber-soft);color:var(--amber)}
+.c-blue{background:var(--accent-soft);color:var(--accent)}
+.c-gray{background:var(--gray-soft);color:var(--gray)}
+.up{color:var(--green)} .down{color:var(--red)}
+
+/* Buttons & Form Inputs */
+button{
+  font:inherit;font-size:13px;font-weight:500;
+  border:1px solid var(--border-strong);background:var(--surface-2);color:var(--ink);
+  padding:7px 12px;border-radius:8px;cursor:pointer;transition:background .15s,border-color .15s;
+}
+button:hover:not(:disabled){background:var(--surface-3);border-color:var(--accent)}
+button:disabled{opacity:.45;cursor:not-allowed}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.primary:hover:not(:disabled){filter:brightness(1.08);background:var(--accent)}
+button.ghost{background:transparent;border-color:var(--border)}
+button.danger{color:var(--red);border-color:color-mix(in srgb,var(--red) 45%,transparent);background:var(--red-soft)}
+button.sm{padding:4px 9px;font-size:12px;border-radius:6px}
+
+input,select{
+  font:inherit;font-size:13px;padding:8px 10px;border-radius:8px;
+  border:1px solid var(--border-strong);background:var(--surface-2);color:var(--ink);
+  outline:none;transition:border-color .15s;width:100%;
+}
+input:focus,select:focus{border-color:var(--accent)}
+.form-grid{
+  display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));
+  align-items:end;margin-top:12px;
+}
+.field{display:grid;gap:4px}
+.field label{font-size:11.5px;color:var(--ink-2);font-weight:500}
+
+/* Toolbar & Filters */
+.toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:12px}
+.filters{display:flex;flex-wrap:wrap;gap:5px}
+.filters button{background:transparent;border-color:var(--border);color:var(--ink-2);padding:5px 10px;font-size:12.5px}
+.filters button[aria-pressed="true"]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent);font-weight:600}
+.search-wrap{display:flex;gap:8px;align-items:center}
+.search-wrap input{width:190px;padding:6px 10px}
+.search-wrap select{width:140px;padding:6px 10px}
+
+/* Tables */
+.tablewrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13.5px}
+th,td{padding:9px 10px;border-bottom:1px solid var(--border);text-align:left;white-space:nowrap}
+th{font-size:11.5px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:0.04em}
+td.num,th.num{text-align:right;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-variant-numeric:tabular-nums}
+tbody tr.row{cursor:pointer;transition:background .1s}
+tbody tr.row:hover td{background:var(--surface-2)}
+tbody tr.row.open td{background:var(--surface-2);border-bottom-color:transparent}
+tr.detail td{white-space:normal;background:var(--surface-2);padding:14px 16px 16px;border-bottom:1px solid var(--border-strong)}
+
+.score-pill{
+  display:inline-block;min-width:52px;text-align:center;padding:2px 7px;border-radius:6px;
+  font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;font-weight:600;
+}
+.drawer-grid{display:grid;gap:14px;grid-template-columns:1.55fr 1fr}
+@media (max-width:860px){.drawer-grid{grid-template-columns:1fr}}
+.subcard{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:12px 14px}
+.subcard h4{margin:0 0 8px;font-size:12.5px;text-transform:uppercase;letter-spacing:0.04em;color:var(--ink-2)}
+.kv{display:flex;justify-content:space-between;gap:10px;font-size:12.5px;padding:3px 0;border-bottom:1px dashed var(--border)}
+.kv:last-child{border-bottom:none}
+.kv span:first-child{color:var(--ink-2)}
+.reasons{margin:0;padding-left:16px;font-size:12.5px;color:var(--ink-2)}
+.reasons li{margin:2px 0}
+.news-item{padding:7px 0;border-bottom:1px solid var(--border);font-size:12.5px;display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
+.news-item:last-child{border-bottom:none}
+.news-item a{color:var(--ink);text-decoration:none;line-height:1.35}
+.news-item a:hover{color:var(--accent);text-decoration:underline}
+
+/* Banners & Toast */
+.banner{
+  padding:10px 14px;border-radius:10px;margin-bottom:12px;font-size:13px;
+  border:1px solid var(--border);display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+}
+.legend{display:flex;flex-wrap:wrap;gap:12px;font-size:11.5px;color:var(--ink-2);margin-top:6px}
+.prompts{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 10px}
+.prompts button{font-size:11.5px;padding:4px 8px;border-radius:999px;background:var(--surface-2);color:var(--ink-2);border-color:var(--border)}
+svg text{fill:var(--muted);font-size:10px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+
+#toast{
+  position:fixed;right:20px;bottom:20px;z-index:50;display:grid;gap:8px;max-width:360px;
+}
+.toast-item{
+  background:var(--surface);border:1px solid var(--border-strong);color:var(--ink);
+  padding:10px 14px;border-radius:10px;font-size:13px;box-shadow:0 8px 24px rgba(0,0,0,0.35);
+}
+.toast-item.ok{border-left:3px solid var(--green)}
+.toast-item.err{border-left:3px solid var(--red)}
+footer{color:var(--muted);font-size:11.5px;margin-top:24px;text-align:center}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 </style>
 </head>
 <body>
 <div id="login" class="hidden">
-  <div class="card">
-    <h1>Alpha Engine</h1>
-    <div class="sub">API anahtarını gir. Anahtar yalnızca bu tarayıcıda saklanır.</div>
-    <input id="keyInput" type="password" autocomplete="off" placeholder="X-API-Key" aria-label="API anahtarı">
-    <button class="primary" id="keyBtn">Giriş</button>
+  <div class="login-box">
+    <div>
+      <h1>Alpha Engine</h1>
+      <div class="muted">Kantitatif karar destek ve sanal borsa masası</div>
+    </div>
+    <div class="field">
+      <label for="keyInput">API Anahtarı (X-API-Key)</label>
+      <input id="keyInput" type="password" autocomplete="off" placeholder="Anahtarı yapıştırın">
+    </div>
+    <button class="primary" id="keyBtn">Panele Gir</button>
     <div id="loginErr" class="sub down"></div>
+    <div class="muted">Anahtar yalnızca bu tarayıcının yerel depolamasında saklanır.</div>
   </div>
 </div>
 
-<div class="wrap hidden" id="app">
-  <header>
-    <div>
-      <h1>Alpha Engine</h1>
-      <div class="sub">Riski kontrollü sinyal aracı · yalnızca karar desteği, yatırım tavsiyesi değildir</div>
-    </div>
-    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-      <span class="sub" id="updated"></span>
-      <button id="refreshBtn">Yenile</button>
-      <button id="logoutBtn">Çıkış</button>
+<div id="app" class="hidden">
+  <header class="topbar">
+    <div class="topbar-in">
+      <div class="brand">
+        <div>
+          <div class="brand-title">Alpha Engine <span class="ver mono">v5.2</span></div>
+          <div class="muted">Kantitatif sinyal, haber NLP ve Alpaca Paper kontrol masası</div>
+        </div>
+      </div>
+      <div class="live-pills" id="headerPills"></div>
+      <div class="top-actions">
+        <span class="muted mono" id="updated"></span>
+        <button class="primary sm" id="runBtn">Boru Hattını Çalıştır</button>
+        <button class="ghost sm" id="refreshBtn" title="Yenile">Yenile</button>
+        <button class="ghost sm icon-btn" id="themeBtn" title="Tema değiştir" aria-label="Tema değiştir"></button>
+        <button class="ghost sm" id="logoutBtn">Çıkış</button>
+      </div>
     </div>
   </header>
 
-  <div id="banner"></div>
+  <main class="wrap">
+    <div id="banner"></div>
+    <div id="actionBanner"></div>
 
-  <section class="grid" id="top"></section>
+    <nav class="tabs" role="tablist" aria-label="Bölümler">
+      <button class="tab-btn active" data-tab="signals" role="tab" aria-selected="true">Sinyaller <span class="tab-count" id="tc-signals">0</span></button>
+      <button class="tab-btn" data-tab="portfolio" role="tab" aria-selected="false">Portföy &amp; Alpaca <span class="tab-count" id="tc-portfolio">0</span></button>
+      <button class="tab-btn" data-tab="research" role="tab" aria-selected="false">İzleme Listesi &amp; RAG <span class="tab-count" id="tc-watchlist">0</span></button>
+      <button class="tab-btn" data-tab="performance" role="tab" aria-selected="false">Performans &amp; Defter</button>
+    </nav>
 
-  <section class="card" style="margin-bottom:16px">
-    <h2>Sinyaller</h2>
-    <div class="filters" id="filters" role="group" aria-label="Sinyal filtresi"></div>
-    <div class="tablewrap"><table id="sigTable"></table></div>
-    <div class="note">Satıra tıklayınca gerekçe, kilit nedenleri ve risk planı açılır. Pozisyon büyüklüğü sermayenin %1 riskine göre hesaplanır; küçük sermayede pahalı hisselerde 0-1 hisse çıkabilir.</div>
-  </section>
+    <!-- TAB 1: SİNYALLER -->
+    <section id="tab-signals" class="tab-panel">
+      <div class="kpi-grid" id="topKpis"></div>
 
-  <section class="card" style="margin-bottom:16px">
-    <h2>Portföy</h2>
-    <div id="portfolio"></div>
-  </section>
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Günlük Sinyal Radarı</h2>
+            <div class="muted">Satıra tıklayınca 90 günlük grafik (SMA20/50/200 + SL/TP), FinBERT haberleri ve önceki sinyal geçmişi açılır.</div>
+          </div>
+        </div>
+        <div class="toolbar">
+          <div class="filters" id="filters" role="group" aria-label="Sinyal filtresi"></div>
+          <div class="search-wrap">
+            <input id="sigSearch" type="search" placeholder="Sembol ara (örn. NVDA)" aria-label="Sembol ara">
+            <select id="sigSort" aria-label="Sıralama">
+              <option value="score">Skora göre</option>
+              <option value="sentiment">Habere göre</option>
+              <option value="symbol">Alfabetik</option>
+            </select>
+          </div>
+        </div>
+        <div class="tablewrap"><table id="sigTable"></table></div>
+      </div>
+    </section>
 
-  <section class="grid" style="grid-template-columns:repeat(auto-fit,minmax(340px,1fr))">
-    <div class="card"><h2>İleri test (canlı sinyal sonuçları)</h2><div class="tablewrap" id="fwd"></div></div>
-    <div class="card"><h2>Sermaye eğrisi</h2><div id="equity"></div></div>
-  </section>
+    <!-- TAB 2: PORTFÖY & ALPACA -->
+    <section id="tab-portfolio" class="tab-panel hidden">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Sanal Borsa · Alpaca Paper (Saniye-Saniye Stop-Loss)</h2>
+            <div class="muted">GTC stop-loss emirleri bilgisayar kapalıyken bile Alpaca sunucusunda anlık korunur.</div>
+          </div>
+          <div id="brokerBadges" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"></div>
+        </div>
+        <div id="brokerSummary"></div>
 
-  <footer>Geçmiş performans geleceği garanti etmez. İşlemleri Midas'ta kendin yaparsın; kayıt için portföy API'sini kullan.</footer>
+        <form id="brokerOrderForm" class="form-grid hidden">
+          <div class="field"><label for="boSym">Sembol</label><input id="boSym" placeholder="NVDA" required maxlength="10" style="text-transform:uppercase"></div>
+          <div class="field"><label for="boSide">İşlem Yönü</label><select id="boSide"><option value="buy">AL (Market)</option><option value="sell">SAT (Market)</option></select></div>
+          <div class="field"><label for="boNotional">Tutar ($)</label><input id="boNotional" type="number" step="1" min="1" placeholder="örn. 100"></div>
+          <div class="field"><label for="boQty">veya Adet</label><input id="boQty" type="number" step="0.0001" min="0.0001" placeholder="örn. 2"></div>
+          <div class="field"><label for="boStop">Stop Fiyatı ($ · tam adet)</label><input id="boStop" type="number" step="0.01" min="0.01" placeholder="opsiyonel"></div>
+          <div class="field"><button type="submit" class="primary">Alpaca'ya Gönder</button></div>
+        </form>
+        <div id="brokerOrdersBox" class="tablewrap" style="margin-top:16px"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Yerel Portföy Pozisyonları</h2>
+            <div class="muted">Alpaca senkronizasyonu veya manuel işlemlerin anlık kâr/zarar ve bot tavsiyeleri.</div>
+          </div>
+          <button class="ghost sm" id="toggleManualBuy">+ Manuel Alım Kaydet</button>
+        </div>
+        <div id="portfolio"></div>
+        <form id="buyForm" class="form-grid hidden" style="padding-top:12px;border-top:1px solid var(--border)">
+          <div class="field"><label for="buySym">Sembol</label><input id="buySym" placeholder="AAPL" required maxlength="10" style="text-transform:uppercase"></div>
+          <div class="field"><label for="buyShares">Adet</label><input id="buyShares" type="number" step="0.0001" min="0.0001" placeholder="5" required></div>
+          <div class="field"><label for="buyPrice">Alış Fiyatı ($)</label><input id="buyPrice" type="number" step="0.01" min="0.01" placeholder="180.00" required></div>
+          <div class="field"><label for="buyDate">Tarih</label><input id="buyDate" type="date"></div>
+          <div class="field"><button type="submit" class="primary">Kaydet</button></div>
+        </form>
+      </div>
+    </section>
+
+    <!-- TAB 3: İZLEME LİSTESİ & RAG -->
+    <section id="tab-research" class="tab-panel hidden">
+      <div class="two-col">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">İzleme Listesi (Watchlist)</h2>
+              <div class="muted">Botun her gün taradığı semboller ve varlık profilleri.</div>
+            </div>
+          </div>
+          <form id="wlForm" class="form-grid" style="margin-top:0;margin-bottom:14px">
+            <div class="field"><label for="wlSym">Sembol Ekle</label><input id="wlSym" placeholder="örn. META" required maxlength="10" style="text-transform:uppercase"></div>
+            <div class="field"><label for="wlType">Varlık Sınıfı</label>
+              <select id="wlType">
+                <option value="">Otomatik tespit</option>
+                <option value="STOCK">STOCK</option>
+                <option value="SECTOR_ETF">SECTOR_ETF</option>
+                <option value="COMMODITY">COMMODITY</option>
+                <option value="LEVERAGED">LEVERAGED</option>
+              </select>
+            </div>
+            <div class="field"><button type="submit" class="primary">Listeye Ekle</button></div>
+          </form>
+          <div class="tablewrap" id="watchlistBox"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Haber &amp; Analiz Sorgu (RAG)</h2>
+              <div class="muted">Vektör haber tabanı + son teknik sinyalleri birlikte sorgular.</div>
+            </div>
+          </div>
+          <form id="ragForm" class="form-grid" style="margin-top:0;grid-template-columns:2fr 1fr auto">
+            <div class="field"><label for="ragQ">Soru</label><input id="ragQ" placeholder="Örn: NVDA bilanço ve yapay zeka görünümü?" required minlength="3"></div>
+            <div class="field"><label for="ragSym">Sembol (opsiyonel)</label><input id="ragSym" placeholder="NVDA" maxlength="10" style="text-transform:uppercase"></div>
+            <div class="field"><button type="submit" class="primary">Sorgula</button></div>
+          </form>
+          <div class="prompts">
+            <button type="button" data-q="NVDA chip demand and earnings risk" data-s="NVDA">NVDA riskleri</button>
+            <button type="button" data-q="Federal Reserve interest rates and treasury bonds" data-s="IEF">Faiz &amp; Tahvil (IEF)</button>
+            <button type="button" data-q="Gold price safe haven inflation outlook" data-s="GLD">Altın görünümü (GLD)</button>
+            <button type="button" data-q="Market selloff recession fears" data-s="">Genel piyasa riski</button>
+          </div>
+          <div id="ragOut" class="sub">Yukarıdaki hazır sorulardan birine tıkla veya kendi sorunu yaz.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: PERFORMANS & DEFTER -->
+    <section id="tab-performance" class="tab-panel hidden">
+      <div class="two-col">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Sermaye Eğrisi</h2>
+              <div class="muted">Günlük MTM özsermaye gelişimi</div>
+            </div>
+          </div>
+          <div id="equity"></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">İleri Test (Canlı Radar Sonuçları)</h2>
+              <div class="muted">Sinyallerin 5 iş günü sonraki gerçek getirisi ve QQQ üstü alpha</div>
+            </div>
+          </div>
+          <div class="tablewrap" id="fwd"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Kapanan İşlemler (İşlem Defteri)</h2>
+            <div class="muted" id="tradesSummaryLine">Gerçekleşmiş al-sat kayıtları</div>
+          </div>
+        </div>
+        <div class="tablewrap" id="tradesBox"></div>
+      </div>
+    </section>
+
+    <footer>Alpha Engine v5.2 · Riski kontrollü kantitatif karar destek aracı · Yatırım tavsiyesi değildir.</footer>
+  </main>
 </div>
+
+<div id="toast" aria-live="polite"></div>
 
 <script>
 "use strict";
 const LS = "alpha_api_key";
+const LS_THEME = "alpha_theme";
 let KEY = "";
 try { KEY = localStorage.getItem(LS) || ""; } catch (e) {}
-let signals = [], filter = "ALL", openRow = null, pollTimer = null;
+try {
+  const savedTheme = localStorage.getItem(LS_THEME);
+  if (savedTheme === "light" || savedTheme === "dark") document.documentElement.setAttribute("data-theme", savedTheme);
+} catch (e) {}
+
+let signals = [], filter = "ALL", sortBy = "score", searchQ = "", openRow = null, activeTab = "signals", pollTimer = null;
+let brokerConnected = false;
+const chartCache = {};
 
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -127,11 +460,27 @@ const pct = (v, d = 2) => (v === null || v === undefined) ? "—" : (v > 0 ? "+"
 const usd = (v) => (v === null || v === undefined) ? "—" : "$" + num(v, 2);
 const cls = (v) => v > 0 ? "up" : v < 0 ? "down" : "";
 
+function fmtDT(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso).slice(0, 16).replace("T", " ");
+  return d.toLocaleString("tr-TR", {day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit"});
+}
+
+function toast(msg, kind = "ok") {
+  const el = document.createElement("div");
+  el.className = `toast-item ${kind}`;
+  el.textContent = msg;
+  $("toast").appendChild(el);
+  setTimeout(() => el.remove(), 4200);
+}
+
 const DEC = {
-  STRONG_BUY: ["GÜÇLÜ AL", "c-green"], BUY: ["AL", "c-green"], LOCKED: ["BEKLE · kilitli", "c-amber"],
-  NEUTRAL: ["Giriş uygun değil", "c-gray"], HOLD: ["TUT", "c-blue"], PARTIAL_EXIT: ["KISMİ KÂR AL", "c-amber"], EXIT: ["KAPAT", "c-red"]
+  STRONG_BUY: ["GÜÇLÜ AL", "c-green"], BUY: ["AL", "c-green"], LOCKED: ["BEKLE · Kilitli", "c-amber"],
+  NEUTRAL: ["Giriş Yok", "c-gray"], HOLD: ["TUT", "c-blue"], PARTIAL_EXIT: ["KISMİ KÂR", "c-amber"], EXIT: ["KAPAT", "c-red"]
 };
 const chip = (code) => { const [t, c] = DEC[code] || [code || "—", "c-gray"]; return `<span class="chip ${c}">${esc(t)}</span>`; };
+const kv = (k, v) => `<div class="kv"><span>${esc(k)}</span><span class="mono">${v}</span></div>`;
 
 class AuthError extends Error {}
 async function api(path, opts = {}) {
@@ -146,124 +495,442 @@ function showLogin(msg) {
   $("loginErr").textContent = msg || ""; $("keyInput").focus();
 }
 
-function card(title, body) { return `<div class="card"><div class="sub">${esc(title)}</div>${body}</div>`; }
-const kv = (k, v) => `<div class="kv"><span>${esc(k)}</span><span>${v}</span></div>`;
+function switchTab(name) {
+  activeTab = name;
+  document.querySelectorAll(".tab-btn").forEach((b) => {
+    const on = b.dataset.tab === name;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-selected", on ? "true" : "false");
+  });
+  document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("hidden", p.id !== `tab-${name}`));
+}
 
-function renderTop(st) {
-  const r = st.regime || {}, e = st.equity, d = st.data || {}, cb = st.circuit_breaker;
-  let regime;
-  if (!r.available) regime = `<div class="big">—</div><div class="sub">200 günlük veri yok</div>`;
-  else regime = `<div class="big"><span class="chip ${r.is_bull ? "c-green" : "c-amber"}">${r.is_bull ? "Boğa" : "Ayı"} rejimi</span></div>`
-    + kv(r.benchmark + " kapanış", num(r.close)) + kv("SMA200", num(r.sma_200)) + kv("Uzaklık", `<span class="${cls(r.distance_pct)}">${pct(r.distance_pct)}</span>`)
-    + `<div class="note">${r.is_bull ? "Yeni alımlar için makro kilit yok." : "Ayı rejiminde bot yeni alım sinyallerini kilitler (BEKLE). Bu kart rejimi bilgi olarak gösterir; ek bir al-sat kuralı eklemez."}</div>`;
-  const eq = e ? `<div class="big">${usd(e.mtm_equity)}</div>`
-    + kv("Gerçekleşmiş K/Z", `<span class="${cls(e.realized_pnl)}">${usd(e.realized_pnl)}</span>`)
-    + kv("Gerçekleşmemiş K/Z", `<span class="${cls(e.unrealized_pnl)}">${usd(e.unrealized_pnl)}</span>`)
-    + kv("Zirveden düşüş", (e.drawdown_pct ? pct(-Math.abs(e.drawdown_pct)) : "0,00%"))
-    + kv("Açık pozisyon", esc(e.open_positions)) + kv("Tarih", esc(e.snapshot_date))
-    : `<div class="big">—</div><div class="sub">Henüz sermaye kaydı yok</div>`;
-  const cbOn = !!(cb && cb.active);
-  const cbHtml = cbOn ? `<span class="chip c-red">Devre kesici aktif</span><div class="note">${esc(cb.reason || "")}</div>` : `<span class="chip c-green">Devre kesici kapalı</span>`;
+function renderHeaderAndKpis(st, pf, brk) {
+  const r = st.regime || {}, e = st.equity, d = st.data || {}, cb = st.circuit_breaker, cap = (pf && pf.capital) || {};
   const job = st.jobs && st.jobs.pipeline;
-  const jobTxt = job ? ({queued: "sırada", running: "çalışıyor…", done: "bitti", failed: "HATA: " + esc(job.error)}[job.status] || esc(job.status)) : "çalıştırılmadı";
-  const data = kv("Son fiyat", esc(d.latest_price_date || "—")) + kv("Son sinyal", esc(d.latest_signal_date || "—"))
-    + kv("Aktif sembol", esc(d.active_watchlist)) + kv("Rapor", esc(d.report_updated_at ? d.report_updated_at.slice(0, 16).replace("T", " ") : "yok"))
-    + kv("Boru hattı", jobTxt)
-    + `<div style="margin-top:8px"><button class="primary" id="runBtn" ${job && ["queued","running"].includes(job.status) ? "disabled" : ""}>Boru hattını çalıştır</button></div>`;
-  $("top").innerHTML = card("Piyasa rejimi", regime) + card("Sermaye", eq + `<div style="margin-top:6px">${cbHtml}</div>`) + card("Veri ve işler", data);
+  const running = !!(job && ["queued", "running"].includes(job.status));
+
+  // Header live pills
+  let pills = "";
+  if (r.available) {
+    pills += `<span class="chip ${r.is_bull ? "c-green" : "c-amber"}"><span class="dot"></span>${r.is_bull ? "BOĞA" : "AYI"} · ${esc(r.benchmark)} ${pct(r.distance_pct, 1)}</span>`;
+  }
+  if (brk && brk.configured && !brk.error) {
+    pills += `<span class="chip c-green"><span class="dot"></span>Alpaca Paper</span>`;
+  }
+  if (cb && cb.active) {
+    pills += `<span class="chip c-red"><span class="dot"></span>Devre Kesici</span>`;
+  }
+  $("headerPills").innerHTML = pills;
+
   const rb = $("runBtn");
-  if (rb) rb.onclick = runPipeline;
-  if (job && ["queued", "running"].includes(job.status)) schedulePoll(); else clearTimeout(pollTimer);
+  rb.disabled = running;
+  rb.textContent = running ? "Boru Hattı Çalışıyor…" : "Boru Hattını Çalıştır";
+  if (running) schedulePoll(); else clearTimeout(pollTimer);
+
+  // 4 Crisp KPI Tiles
+  const kpi1 = r.available
+    ? `<div class="card"><div class="kpi-label"><span>Piyasa Rejimi (${esc(r.benchmark)})</span><span class="chip ${r.is_bull ? "c-green" : "c-amber"}">${r.is_bull ? "Boğa" : "Ayı"}</span></div>`
+      + `<div class="kpi-val mono">${usd(r.close)}</div>`
+      + `<div class="kpi-sub"><span>SMA200: <strong class="mono">${usd(r.sma_200)}</strong></span><span class="${cls(r.distance_pct)} mono">${pct(r.distance_pct)}</span></div></div>`
+    : `<div class="card"><div class="kpi-label">Piyasa Rejimi</div><div class="kpi-val">—</div><div class="kpi-sub">200 günlük veri bekleniyor</div></div>`;
+
+  const eqVal = (brk && brk.account && brk.account.equity != null) ? brk.account.equity : (e ? e.mtm_equity : cap.effective_capital);
+  const eqSrc = (brk && brk.account) ? "Alpaca Canlı" : "Yerel MTM";
+  const kpi2 = `<div class="card"><div class="kpi-label"><span>Toplam Özsermaye</span><span class="chip c-gray">${eqSrc}</span></div>`
+    + `<div class="kpi-val mono">${usd(eqVal)}</div>`
+    + `<div class="kpi-sub"><span>Gerçekleşmiş: <strong class="${cls(e ? e.realized_pnl : cap.realized_pnl)} mono">${usd(e ? e.realized_pnl : cap.realized_pnl)}</strong></span>`
+    + `<span>Düşüş: <strong class="mono">${e && e.drawdown_pct ? pct(-Math.abs(e.drawdown_pct)) : "0,00%"}</strong></span></div></div>`;
+
+  const openPos = cap.open_positions ?? 0, maxPos = cap.max_positions ?? 3;
+  const availCash = (brk && brk.account && brk.account.cash != null) ? brk.account.cash : cap.available_cash;
+  const kpi3 = `<div class="card"><div class="kpi-label"><span>Açık Pozisyon &amp; Nakit</span><span class="chip ${cb && cb.active ? "c-red" : "c-green"}">${cb && cb.active ? "Kilitli" : "Koruma Normal"}</span></div>`
+    + `<div class="kpi-val mono">${openPos} / ${maxPos}</div>`
+    + `<div class="kpi-sub"><span>Nakit: <strong class="mono">${usd(availCash)}</strong></span><span>Yatırılan: <strong class="mono">${usd(cap.invested_cost)}</strong></span></div></div>`;
+
+  const jobTxt = job ? ({queued: "Sırada", running: "Çalışıyor…", done: "Tamamlandı", failed: "Hata"}[job.status] || job.status) : "Hazır";
+  const kpi4 = `<div class="card"><div class="kpi-label"><span>Veri &amp; Zamanlayıcı</span><span class="chip ${job && job.status === "failed" ? "c-red" : "c-blue"}">${esc(jobTxt)}</span></div>`
+    + `<div class="kpi-val mono" style="font-size:18px;padding-top:3px">${esc(d.latest_price_date || "—")}</div>`
+    + `<div class="kpi-sub"><span>Sembol: <strong class="mono">${esc(d.active_watchlist ?? 0)}</strong></span><span>Rapor: <strong class="mono">${esc(fmtDT(d.report_updated_at))}</strong></span></div></div>`;
+
+  $("topKpis").innerHTML = kpi1 + kpi2 + kpi3 + kpi4;
+}
+
+function renderActionBanner() {
+  const actions = signals.filter((s) => ["BUY", "STRONG_BUY", "EXIT", "PARTIAL_EXIT"].includes(s.decision_code));
+  if (!actions.length) { $("actionBanner").innerHTML = ""; return; }
+  const items = actions.map((s) => {
+    const hc = (s.risk || {}).history_context || {};
+    const tag = hc.status_label ? ` <span class="muted">(${esc(hc.status_label)})</span>` : "";
+    return `<span><strong>${esc(s.symbol)}</strong> ${chip(s.decision_code)}${tag} <span class="mono">${usd(s.close)} · SL ${usd(s.stop_loss)}</span></span>`;
+  }).join(`<span class="muted">|</span>`);
+  $("actionBanner").innerHTML = `<div class="banner c-blue"><strong>Bugünün Aksiyonları:</strong> ${items}</div>`;
+}
+
+function renderFilters() {
+  const counts = {}; signals.forEach((s) => counts[s.decision_code] = (counts[s.decision_code] || 0) + 1);
+  const defs = [
+    ["ALL", "Hepsi", signals.length],
+    ["BUY", "AL", (counts.BUY || 0) + (counts.STRONG_BUY || 0)],
+    ["HOLD", "TUT", counts.HOLD || 0],
+    ["EXIT_ALL", "Çıkış / Kısmi Kâr", (counts.PARTIAL_EXIT || 0) + (counts.EXIT || 0)],
+    ["LOCKED", "Kilitli", counts.LOCKED || 0],
+    ["NEUTRAL", "Giriş Yok", counts.NEUTRAL || 0],
+  ];
+  $("filters").innerHTML = defs.map(([k, t, n]) => `<button data-f="${k}" aria-pressed="${filter === k}">${esc(t)} <span class="mono">(${n})</span></button>`).join("");
+  $("filters").querySelectorAll("button").forEach((b) => b.onclick = () => { filter = b.dataset.f; openRow = null; renderFilters(); renderSignals(); });
+  $("tc-signals").textContent = signals.length;
+}
+
+function renderPriceChartSvg(prices, risk) {
+  if (!prices || prices.length < 2) return `<div class="muted">Grafik için yeterli fiyat verisi yok.</div>`;
+  const W = 640, H = 210, P = {l: 54, r: 16, t: 14, b: 24};
+  const vals = [];
+  prices.forEach((p) => { vals.push(p.close); if (p.sma_20) vals.push(p.sma_20); if (p.sma_50) vals.push(p.sma_50); });
+  const sl = risk && risk.stop_loss ? Number(risk.stop_loss) : null;
+  const tp1 = risk && risk.partial_tp ? Number(risk.partial_tp) : null;
+  if (sl) vals.push(sl);
+  if (tp1) vals.push(tp1);
+  const min = Math.min(...vals) * 0.985, max = Math.max(...vals) * 1.015, span = (max - min) || 1;
+  const x = (i) => P.l + (i / (prices.length - 1)) * (W - P.l - P.r);
+  const y = (v) => P.t + (1 - (v - min) / span) * (H - P.t - P.b);
+  const pathFor = (key) => {
+    let d = "";
+    prices.forEach((p, i) => { if (p[key] == null) return; d += (d ? " L" : "M") + x(i).toFixed(1) + " " + y(p[key]).toFixed(1); });
+    return d;
+  };
+  const pc = pathFor("close");
+  const area = `${pc} L${x(prices.length - 1).toFixed(1)} ${(H - P.b).toFixed(1)} L${x(0).toFixed(1)} ${(H - P.b).toFixed(1)} Z`;
+  const gid = "grad_" + Math.random().toString(36).slice(2, 7);
+  const mid = (min + max) / 2;
+  let h = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Fiyat grafiği">`;
+  h += `<defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--accent)" stop-opacity="0.22"/><stop offset="100%" stop-color="var(--accent)" stop-opacity="0.01"/></linearGradient></defs>`;
+  [min, mid, max].forEach((lv) => {
+    h += `<line x1="${P.l}" x2="${W - P.r}" y1="${y(lv)}" y2="${y(lv)}" stroke="var(--border)" stroke-dasharray="2 3"/>`;
+    h += `<text x="4" y="${y(lv) + 3}">${esc(num(lv, 1))}</text>`;
+  });
+  h += `<path d="${area}" fill="url(#${gid})"/>`;
+  if (sl && sl >= min && sl <= max) h += `<line x1="${P.l}" x2="${W - P.r}" y1="${y(sl)}" y2="${y(sl)}" stroke="var(--red)" stroke-width="1.2" stroke-dasharray="5 3"/>`;
+  if (tp1 && tp1 >= min && tp1 <= max) h += `<line x1="${P.l}" x2="${W - P.r}" y1="${y(tp1)}" y2="${y(tp1)}" stroke="var(--green)" stroke-width="1.2" stroke-dasharray="5 3"/>`;
+  const p200 = pathFor("sma_200"), p50 = pathFor("sma_50"), p20 = pathFor("sma_20");
+  if (p200) h += `<path d="${p200}" fill="none" stroke="var(--muted)" stroke-width="1.2" opacity="0.75"/>`;
+  if (p50) h += `<path d="${p50}" fill="none" stroke="var(--amber)" stroke-width="1.3"/>`;
+  if (p20) h += `<path d="${p20}" fill="none" stroke="var(--green)" stroke-width="1.3"/>`;
+  h += `<path d="${pc}" fill="none" stroke="var(--accent)" stroke-width="2"/>`;
+  h += `<circle cx="${x(prices.length - 1)}" cy="${y(prices[prices.length - 1].close)}" r="3.5" fill="var(--accent)"/>`;
+  h += `<text x="${P.l}" y="${H - 5}">${esc(prices[0].date)}</text><text x="${W - P.r}" y="${H - 5}" text-anchor="end">${esc(prices[prices.length - 1].date)}</text></svg>`;
+  h += `<div class="legend"><span style="color:var(--accent)">● Kapanış</span><span style="color:var(--green)">— SMA20</span><span style="color:var(--amber)">— SMA50</span><span style="color:var(--muted)">— SMA200</span>${sl ? `<span style="color:var(--red)">--- SL ${usd(sl)}</span>` : ""}${tp1 ? `<span style="color:var(--green)">--- TP1 ${usd(tp1)}</span>` : ""}</div>`;
+  return h;
+}
+
+async function ensureChartLoaded(symbol) {
+  if (chartCache[symbol]) return;
+  try { chartCache[symbol] = await api(`/symbols/${encodeURIComponent(symbol)}/chart?days=90`); }
+  catch (e) { chartCache[symbol] = {error: e.message}; }
+  if (openRow === symbol) renderSignals();
+}
+
+function jumpToOrder(sym, close, shares, sl) {
+  switchTab("portfolio");
+  if (brokerConnected) {
+    $("boSym").value = sym;
+    $("boSide").value = "buy";
+    $("boQty").value = shares >= 1 ? Math.floor(shares) : "";
+    $("boNotional").value = shares >= 1 ? "" : "100";
+    $("boStop").value = sl || "";
+    $("boSym").scrollIntoView({behavior: "smooth", block: "center"});
+    $("boSym").focus();
+  } else {
+    $("buyForm").classList.remove("hidden");
+    $("buySym").value = sym;
+    $("buyPrice").value = close || "";
+    $("buyShares").value = shares || "";
+    $("buySym").scrollIntoView({behavior: "smooth", block: "center"});
+  }
+}
+
+function renderSignals() {
+  const q = searchQ.trim().toUpperCase();
+  const list = signals.filter((s) => {
+    if (q && !s.symbol.toUpperCase().includes(q) && !(s.asset_type || "").toUpperCase().includes(q)) return false;
+    if (filter === "ALL") return true;
+    if (filter === "BUY") return ["BUY", "STRONG_BUY"].includes(s.decision_code);
+    if (filter === "EXIT_ALL") return ["PARTIAL_EXIT", "EXIT"].includes(s.decision_code);
+    return s.decision_code === filter;
+  }).sort((a, b) => {
+    if (sortBy === "symbol") return a.symbol.localeCompare(b.symbol);
+    if (sortBy === "sentiment") return (b.sentiment ?? -99) - (a.sentiment ?? -99);
+    return (b.score ?? -99) - (a.score ?? -99);
+  });
+
+  if (!list.length) { $("sigTable").innerHTML = `<tbody><tr><td class="muted">Bu filtrede eşleşen sembol yok.</td></tr></tbody>`; return; }
+
+  let h = `<thead><tr><th>Sembol</th><th>Tür</th><th>Karar</th><th>Durum</th><th class="num">Skor</th><th class="num">Fiyat</th><th class="num">Stop</th><th class="num">Hedef</th><th class="num">Haber</th></tr></thead><tbody>`;
+  list.forEach((s) => {
+    const k = s.symbol, rk = s.risk || {}, hc = rk.history_context || {};
+    const scCls = s.score >= 1.5 ? "c-green" : s.score <= -1.0 ? "c-red" : "c-gray";
+    h += `<tr class="row ${openRow === k ? "open" : ""}" data-s="${esc(k)}" tabindex="0" role="button" aria-expanded="${openRow === k}">`
+      + `<td><strong class="mono">${esc(k)}</strong></td>`
+      + `<td class="muted">${esc(s.asset_type)}</td>`
+      + `<td>${chip(s.decision_code)}</td>`
+      + `<td class="muted">${esc(hc.status_label || "—")}</td>`
+      + `<td class="num"><span class="score-pill ${scCls}">${s.score > 0 ? "+" : ""}${num(s.score, 2)}</span></td>`
+      + `<td class="num">${usd(s.close)}</td>`
+      + `<td class="num">${usd(s.stop_loss)}</td>`
+      + `<td class="num">${usd(s.take_profit)}</td>`
+      + `<td class="num ${cls(s.sentiment)}">${s.sentiment > 0 ? "+" : ""}${num(s.sentiment, 2)}</td></tr>`;
+
+    if (openRow === k) {
+      const ch = chartCache[k];
+      let chartBody = `<div class="muted">Grafik, haberler ve sinyal geçmişi yükleniyor…</div>`;
+      let bottomGrid = "";
+      if (ch && ch.error) {
+        chartBody = `<div class="sub down">Veri alınamadı: ${esc(ch.error)}</div>`;
+      } else if (ch) {
+        chartBody = renderPriceChartSvg(ch.prices, rk);
+        const newsList = (ch.news && ch.news.length) ? ch.news : (rk.top_news || []);
+        const newsHtml = newsList.length
+          ? newsList.slice(0, 6).map((n) => `<div class="news-item"><a href="${esc(n.url || "#")}" target="_blank" rel="noopener">${esc(n.title)}</a><span class="chip ${n.score > 0.15 ? "c-green" : n.score < -0.15 ? "c-red" : "c-gray"} mono">${n.score == null ? "nötr" : (n.score > 0 ? "+" : "") + num(n.score, 2)}</span></div>`).join("")
+          : `<div class="muted">Son 14 günde kayıtlı haber yok.</div>`;
+        const histRows = (ch.history || []).slice(0, 7);
+        const histHtml = histRows.length
+          ? `<table><thead><tr><th>Tarih</th><th>Karar</th><th class="num">Skor</th><th class="num">Fiyat</th><th class="num">5g</th></tr></thead><tbody>`
+            + histRows.map((x) => `<tr><td class="mono">${esc(x.signal_date)}</td><td>${chip(x.decision_code)}</td><td class="num">${num(x.score, 2)}</td><td class="num">${usd(x.close)}</td><td class="num ${cls(x.outcome_5d_pct)}">${pct(x.outcome_5d_pct)}</td></tr>`).join("") + `</tbody></table>`
+          : `<div class="muted">Geçmiş kayıt yok.</div>`;
+        bottomGrid = `<div class="two-col" style="margin-top:14px;margin-bottom:0">`
+          + `<div class="subcard"><h4>Son Haberler (FinBERT)</h4>${newsHtml}</div>`
+          + `<div class="subcard"><h4>Önceki Sinyal Geçmişi</h4><div class="tablewrap">${histHtml}</div></div></div>`;
+      }
+      const locksHtml = (s.lock_reasons || []).length
+        ? `<div style="margin-top:10px"><h4>Kilit Nedenleri</h4><ul class="reasons">${s.lock_reasons.map((r) => `<li style="color:var(--amber)">${esc(r)}</li>`).join("")}</ul></div>`
+        : "";
+      const actionBtn = `<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">`
+        + `<button class="primary sm" data-jump="${esc(k)}" data-px="${esc(s.close)}" data-sh="${esc(rk.shares || "")}" data-sl="${esc(s.stop_loss || "")}">${brokerConnected ? "Alpaca'da İşlem Hazırla" : "Portföye Alım Kaydet"}</button>`
+        + `</div>`;
+
+      h += `<tr class="detail"><td colspan="9">`
+        + `<div class="drawer-grid">`
+        + `<div class="subcard"><h4>Son 90 Gün Fiyat &amp; Teknik Yapı</h4>${chartBody}</div>`
+        + `<div class="subcard"><h4>Risk Planı &amp; Gerekçe</h4>`
+        + kv("Önerilen Adet", esc(rk.shares ?? "—"))
+        + kv("Pozisyon Tutarı", usd(rk.position_usd))
+        + kv("TP-1 / TP-2", `${usd(rk.partial_tp)} / ${usd(s.take_profit)}`)
+        + (rk.breakeven_stop ? kv("TP-1 Sonrası Stop", usd(rk.breakeven_stop)) : "")
+        + kv("ATR / Uzama", `${usd(rk.atr)} · ${rk.extension_atr == null ? "—" : num(rk.extension_atr, 1) + "x"}`)
+        + kv("ADX (+DI / -DI)", `${num(rk.adx_14, 1)} (${num(rk.plus_di_14, 0)}/${num(rk.minus_di_14, 0)})`)
+        + kv("RSI-14 / Bilanço", `${num(rk.rsi_14, 1)} · ${rk.days_to_earnings == null ? "—" : rk.days_to_earnings + "g"}`)
+        + `<div style="margin-top:10px"><h4>Gerekçeler</h4><ul class="reasons">${(s.reasons || []).map((r) => `<li>${esc(r)}</li>`).join("") || "<li>—</li>"}</ul></div>`
+        + locksHtml + actionBtn + `</div></div>`
+        + bottomGrid + `</td></tr>`;
+    }
+  });
+  $("sigTable").innerHTML = h + "</tbody>";
+
+  const toggle = (tr) => {
+    const sym = tr.dataset.s;
+    openRow = openRow === sym ? null : sym;
+    renderSignals();
+    if (openRow) ensureChartLoaded(openRow);
+  };
+  $("sigTable").querySelectorAll("tr.row").forEach((tr) => {
+    tr.onclick = () => toggle(tr);
+    tr.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(tr); } };
+  });
+  $("sigTable").querySelectorAll("button[data-jump]").forEach((btn) => {
+    btn.onclick = (e) => { e.stopPropagation(); jumpToOrder(btn.dataset.jump, btn.dataset.px, Number(btn.dataset.sh || 0), btn.dataset.sl); };
+  });
+}
+
+function renderBroker(b, bo) {
+  const badges = $("brokerBadges"), sum = $("brokerSummary"), form = $("brokerOrderForm"), obox = $("brokerOrdersBox");
+  brokerConnected = !!(b && b.configured && !b.error);
+  if (!b || !b.configured) {
+    badges.innerHTML = `<span class="chip c-gray">Bağlı Değil</span>`;
+    form.classList.add("hidden");
+    sum.innerHTML = `<div class="sub">Alpaca Paper bağlı değil. <code>.env</code> dosyasına <code>BROKER_MODE=alpaca</code>, <code>AUTO_TRADE_ENABLED=true</code> ve Alpaca Paper API anahtarlarını ekleyince saniye-saniye GTC stop-loss devreye girer.</div>`;
+    obox.innerHTML = "";
+    return;
+  }
+  if (b.error) {
+    badges.innerHTML = `<span class="chip c-red">Bağlantı Hatası</span>`;
+    form.classList.add("hidden");
+    sum.innerHTML = `<div class="banner c-red">${esc(b.error)}</div>`;
+    return;
+  }
+  form.classList.remove("hidden");
+  const acc = b.account || {};
+  const openStops = (b.open_orders || []).filter((o) => o.type && o.type.includes("stop"));
+  badges.innerHTML = `<span class="chip c-green"><span class="dot"></span>Alpaca ${b.paper ? "Paper" : "Canlı"} Bağlı</span>`
+    + `<span class="chip ${b.auto_trade_enabled ? "c-blue" : "c-gray"}">Oto-Emir: ${b.auto_trade_enabled ? "AÇIK" : "KAPALI"}</span>`
+    + `<span class="chip c-amber">Stop Emri: ${openStops.length}</span>`
+    + `<button class="sm" id="brokerSyncBtn">Senkronize Et</button>`;
+
+  sum.innerHTML = `<div class="kpi-grid" style="margin-bottom:8px">`
+    + `<div class="subcard"><div class="muted">Alpaca Özsermaye</div><div class="kpi-val mono" style="font-size:19px">${usd(acc.equity)}</div></div>`
+    + `<div class="subcard"><div class="muted">Nakit</div><div class="kpi-val mono" style="font-size:19px">${usd(acc.cash)}</div></div>`
+    + `<div class="subcard"><div class="muted">Alım Gücü</div><div class="kpi-val mono" style="font-size:19px">${usd(acc.buying_power)}</div></div>`
+    + `<div class="subcard"><div class="muted">Açık Pozisyon</div><div class="kpi-val mono" style="font-size:19px">${esc((b.positions || []).length)}</div></div>`
+    + `</div>`
+    + (openStops.length ? `<div class="sub" style="margin-top:6px">Aktif Stop Emirleri: ${openStops.map((o) => `<strong class="mono">${esc(o.symbol)}</strong> (${esc(o.qty)} adet @ ${usd(o.stop_price)})`).join(" · ")}</div>` : "");
+
+  const syncBtn = $("brokerSyncBtn");
+  if (syncBtn) syncBtn.onclick = async () => {
+    syncBtn.disabled = true; syncBtn.textContent = "Senkronize ediliyor…";
+    try {
+      const res = await api("/broker/sync", {method: "POST"});
+      toast(`Senkronize edildi: ${res.synced_open} açık pozisyon, ${res.closed_detected.length} kapanan işlem.`);
+      loadAll();
+    } catch (e) { toast("Senkronizasyon hatası: " + e.message, "err"); }
+    finally { syncBtn.disabled = false; syncBtn.textContent = "Senkronize Et"; }
+  };
+
+  const orders = (bo && bo.orders) || [];
+  if (!orders.length) { obox.innerHTML = `<div class="muted">Henüz kaydedilmiş Alpaca emri yok.</div>`; return; }
+  obox.innerHTML = `<table><thead><tr><th>Tarih (TR)</th><th>Sembol</th><th>Yön</th><th>Tip</th><th class="num">Tutar / Adet</th><th class="num">Stop</th><th>Durum</th><th>Kaynak</th></tr></thead><tbody>`
+    + orders.slice(0, 15).map((o) => `<tr><td class="mono">${esc(fmtDT(o.created_at))}</td><td><strong class="mono">${esc(o.symbol)}</strong></td>`
+      + `<td><span class="chip ${o.side === "buy" ? "c-green" : "c-red"}">${o.side === "buy" ? "AL" : "SAT"}</span></td>`
+      + `<td class="muted">${esc(o.order_type)}</td>`
+      + `<td class="num">${o.notional ? usd(o.notional) : num(o.qty, 4)}</td>`
+      + `<td class="num">${o.stop_price ? usd(o.stop_price) : "—"}</td>`
+      + `<td><span class="chip ${o.status === "failed" ? "c-red" : "c-blue"}">${esc(o.status)}</span></td>`
+      + `<td class="muted">${esc((o.reason || "—").slice(0, 44))}</td></tr>`).join("") + `</tbody></table>`;
+}
+
+async function quickSell(sym, shares, lastClose, label) {
+  const pxStr = prompt(`${sym} — ${label}\nSatış fiyatı ($):`, lastClose != null ? String(lastClose) : "");
+  if (pxStr === null) return;
+  const px = pxStr.trim() ? Number(pxStr) : null;
+  const body = {};
+  if (shares != null) body.shares = shares;
+  if (px && !Number.isNaN(px)) body.exit_price = px;
+  try {
+    const res = await api(`/portfolio/positions/${encodeURIComponent(sym)}/sell`, {method: "POST", body: JSON.stringify(body)});
+    toast(`${sym} satış kaydedildi. Net K/Z: ${usd(res.realized_pnl)}`);
+    loadAll();
+  } catch (e) { toast("Satış hatası: " + e.message, "err"); }
+}
+
+function renderPortfolio(p) {
+  const pos = (p && p.positions) || [];
+  $("tc-portfolio").textContent = pos.length;
+  if (!pos.length) {
+    $("portfolio").innerHTML = `<div class="muted">Açık pozisyon yok. Alpaca emirleri gerçekleştiğinde veya manuel alım eklediğinde burada görünür.</div>`;
+    return;
+  }
+  $("portfolio").innerHTML = `<div class="tablewrap"><table><thead><tr><th>Sembol</th><th class="num">Adet</th><th class="num">Maliyet</th><th class="num">Son</th><th class="num">K/Z</th><th class="num">Stop Mesafesi</th><th>Bot Önerisi</th><th>İşlem</th></tr></thead><tbody>`
+    + pos.map((x) => {
+      const half = Number((x.shares / 2).toFixed(4));
+      return `<tr><td><strong class="mono">${esc(x.symbol)}</strong></td><td class="num">${num(x.shares, 4)}</td><td class="num">${usd(x.entry_price)}</td><td class="num">${usd(x.last_close)}</td>`
+        + `<td class="num ${cls(x.unrealized_pnl)}">${usd(x.unrealized_pnl)} (${pct(x.unrealized_pnl_pct)})</td><td class="num">${pct(x.stop_distance_pct)}</td>`
+        + `<td>${x.advice ? chip(x.advice.decision_code) : '<span class="muted">—</span>'}</td>`
+        + `<td><button class="sm" data-sell-half="${esc(x.symbol)}" data-qty="${half}" data-px="${esc(x.last_close ?? "")}">%50 Sat</button> `
+        + `<button class="sm danger" data-sell-all="${esc(x.symbol)}" data-px="${esc(x.last_close ?? "")}">Kapat</button></td></tr>`;
+    }).join("") + `</tbody></table></div>`;
+  $("portfolio").querySelectorAll("button[data-sell-half]").forEach((b) => {
+    b.onclick = () => quickSell(b.dataset.sellHalf, Number(b.dataset.qty), b.dataset.px || null, `%50 Kısmi Satış (${b.dataset.qty} adet)`);
+  });
+  $("portfolio").querySelectorAll("button[data-sell-all]").forEach((b) => {
+    b.onclick = () => quickSell(b.dataset.sellAll, null, b.dataset.px || null, "Tamamını Kapat");
+  });
+}
+
+function renderWatchlist(wl) {
+  const rows = (wl && wl.watchlist) || [];
+  $("tc-watchlist").textContent = rows.filter((x) => x.is_active).length;
+  if (!rows.length) { $("watchlistBox").innerHTML = `<div class="muted">İzleme listesi boş.</div>`; return; }
+  $("watchlistBox").innerHTML = `<table><thead><tr><th>Sembol</th><th>Profil</th><th>Durum</th><th></th></tr></thead><tbody>`
+    + rows.map((w) => `<tr><td><strong class="mono">${esc(w.symbol)}</strong></td><td class="muted">${esc(w.asset_type)}</td>`
+      + `<td><span class="chip ${w.is_active ? "c-green" : "c-gray"}">${w.is_active ? "Aktif" : "Pasif"}</span></td>`
+      + `<td style="text-align:right">${w.is_active ? `<button class="ghost sm" data-wl-rm="${esc(w.symbol)}">Pasife Al</button>` : `<button class="sm" data-wl-add="${esc(w.symbol)}">Aktifleştir</button>`}</td></tr>`).join("") + `</tbody></table>`;
+  $("watchlistBox").querySelectorAll("button[data-wl-rm]").forEach((b) => {
+    b.onclick = async () => {
+      try { await api(`/watchlist/${encodeURIComponent(b.dataset.wlRm)}`, {method: "DELETE"}); toast(`${b.dataset.wlRm} pasife alındı.`); loadAll(); }
+      catch (e) { toast(e.message, "err"); }
+    };
+  });
+  $("watchlistBox").querySelectorAll("button[data-wl-add]").forEach((b) => {
+    b.onclick = async () => {
+      try { await api("/watchlist", {method: "POST", body: JSON.stringify({symbol: b.dataset.wlAdd})}); toast(`${b.dataset.wlAdd} aktifleştirildi.`); loadAll(); }
+      catch (e) { toast(e.message, "err"); }
+    };
+  });
+}
+
+function renderForward(f) {
+  const rows = (f && f.by_decision_code) || [];
+  if (!rows.length) { $("fwd").innerHTML = `<div class="muted">Henüz ileri test verisi yok.</div>`; return; }
+  $("fwd").innerHTML = `<table><thead><tr><th>Karar</th><th class="num">Sinyal</th><th class="num">5g Dolu</th><th class="num">5g Ort.</th><th class="num">5g α</th><th class="num">İsabet</th><th class="num">TP1/SL</th></tr></thead><tbody>`
+    + rows.map((r) => `<tr><td>${chip(r.decision_code)}</td><td class="num">${r.signals}</td><td class="num">${r.evaluated_5d}</td>`
+      + `<td class="num ${cls(r.avg_5d_pct)}">${pct(r.avg_5d_pct)}</td><td class="num ${cls(r.avg_5d_excess_pct)}">${pct(r.avg_5d_excess_pct)}</td>`
+      + `<td class="num">${r.hit_rate_5d == null ? "—" : num(r.hit_rate_5d * 100, 0) + "%"}</td>`
+      + `<td class="num">${esc(r.tp1_hits ?? 0)} / ${esc(r.sl_hits ?? 0)}</td></tr>`).join("") + `</tbody></table>`
+    + `<div class="muted" style="margin-top:8px">5g α: Aynı 5 iş gününde QQQ üzeri göreceli getiri. 20 altı örneklem istatistiksel olarak erkendir.</div>`;
+}
+
+function renderEquity(s) {
+  const pts = ((s && s.series) || []).filter((x) => x.mtm_equity != null);
+  if (pts.length < 2) { $("equity").innerHTML = `<div class="muted">Sermaye eğrisi için en az 2 günlük kayıt gerekir (şu an ${pts.length}).</div>`; return; }
+  const W = 560, H = 200, P = {l: 58, r: 14, t: 14, b: 24};
+  const ys = pts.map((p) => p.mtm_equity), min = Math.min(...ys), max = Math.max(...ys), span = (max - min) || 1;
+  const x = (i) => P.l + (i / (pts.length - 1)) * (W - P.l - P.r), y = (v) => P.t + (1 - (v - min) / span) * (H - P.t - P.b);
+  const d = pts.map((p, i) => (i ? "L" : "M") + x(i).toFixed(1) + " " + y(p.mtm_equity).toFixed(1)).join(" ");
+  const area = `${d} L${x(pts.length - 1).toFixed(1)} ${(H - P.b).toFixed(1)} L${x(0).toFixed(1)} ${(H - P.b).toFixed(1)} Z`;
+  $("equity").innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Sermaye eğrisi">`
+    + `<defs><linearGradient id="eqGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--green)" stop-opacity="0.22"/><stop offset="100%" stop-color="var(--green)" stop-opacity="0.01"/></linearGradient></defs>`
+    + `<line x1="${P.l}" x2="${W - P.r}" y1="${y(min)}" y2="${y(min)}" stroke="var(--border)" stroke-dasharray="2 3"/>`
+    + `<line x1="${P.l}" x2="${W - P.r}" y1="${y(max)}" y2="${y(max)}" stroke="var(--border)" stroke-dasharray="2 3"/>`
+    + `<path d="${area}" fill="url(#eqGrad)"/>`
+    + `<path d="${d}" fill="none" stroke="var(--green)" stroke-width="2"/>`
+    + `<text x="4" y="${y(max) + 4}">${esc(usd(max))}</text><text x="4" y="${y(min) + 4}">${esc(usd(min))}</text>`
+    + `<text x="${P.l}" y="${H - 5}">${esc(pts[0].date)}</text><text x="${W - P.r}" y="${H - 5}" text-anchor="end">${esc(pts[pts.length - 1].date)}</text></svg>`;
+}
+
+function renderTrades(tr) {
+  const s = (tr && tr.summary) || {}, rows = (tr && tr.trades) || [];
+  $("tradesSummaryLine").innerHTML = rows.length
+    ? `Toplam <strong class="mono">${esc(s.trades)}</strong> işlem · Net K/Z: <strong class="${cls(s.total_realized_pnl)} mono">${usd(s.total_realized_pnl)}</strong> · İsabet: <strong class="mono">${s.win_rate_pct == null ? "—" : num(s.win_rate_pct, 1) + "%"}</strong>`
+    : "Henüz kapanmış işlem kaydı yok.";
+  if (!rows.length) { $("tradesBox").innerHTML = `<div class="muted">İlk pozisyon kapandığında burada net kâr/zarar ve çıkış nedeni görünür.</div>`; return; }
+  $("tradesBox").innerHTML = `<table><thead><tr><th>Kapanış (TR)</th><th>Sembol</th><th class="num">Adet</th><th class="num">Giriş</th><th class="num">Çıkış</th><th class="num">Net K/Z</th><th>Neden</th></tr></thead><tbody>`
+    + rows.slice(0, 30).map((t) => `<tr><td class="mono">${esc(fmtDT(t.closed_at))}</td><td><strong class="mono">${esc(t.symbol)}</strong></td><td class="num">${num(t.shares, 4)}</td><td class="num">${usd(t.entry_price)}</td><td class="num">${usd(t.exit_price)}</td><td class="num ${cls(t.realized_pnl)}">${usd(t.realized_pnl)}</td><td class="muted">${esc(t.exit_reason || "—")}</td></tr>`).join("") + `</tbody></table>`;
 }
 
 function schedulePoll() { clearTimeout(pollTimer); pollTimer = setTimeout(() => loadAll(true), 6000); }
 
 async function runPipeline() {
-  if (!confirm("Fiyat/haber çekilip analiz yenilenecek (birkaç dakika sürebilir). Devam?")) return;
-  try { await api("/pipeline/run", {method: "POST", body: JSON.stringify({skip_fetch: false, notify: false})}); }
-  catch (e) { alert(e.message); }
+  if (!confirm("Fiyat ve haberler çekilip tüm sinyaller yenilenecek (1–2 dk sürebilir). Başlatılsın mı?")) return;
+  try {
+    await api("/pipeline/run", {method: "POST", body: JSON.stringify({skip_fetch: false, notify: false})});
+    toast("Boru hattı arka planda başlatıldı.");
+  } catch (e) { toast(e.message, "err"); }
   loadAll(true);
 }
 
-function renderFilters() {
-  const counts = {}; signals.forEach((s) => counts[s.decision_code] = (counts[s.decision_code] || 0) + 1);
-  const defs = [["ALL", "Hepsi", signals.length], ["BUY", "AL / GÜÇLÜ AL", (counts.BUY || 0) + (counts.STRONG_BUY || 0)], ["LOCKED", "Kilitli", counts.LOCKED || 0], ["NEUTRAL", "Giriş uygun değil", counts.NEUTRAL || 0]];
-  $("filters").innerHTML = defs.map(([k, t, n]) => `<button data-f="${k}" aria-pressed="${filter === k}">${esc(t)} (${n})</button>`).join("");
-  $("filters").querySelectorAll("button").forEach((b) => b.onclick = () => { filter = b.dataset.f; openRow = null; renderFilters(); renderSignals(); });
-}
-
-function renderSignals() {
-  const list = signals.filter((s) => filter === "ALL" || (filter === "BUY" ? ["BUY", "STRONG_BUY"].includes(s.decision_code) : s.decision_code === filter))
-    .sort((a, b) => (b.score ?? -99) - (a.score ?? -99));
-  if (!list.length) { $("sigTable").innerHTML = `<tr><td>Bu filtrede sinyal yok.</td></tr>`; return; }
-  let h = `<thead><tr><th>Sembol</th><th>Tür</th><th>Karar</th><th class="num">Skor</th><th class="num">Fiyat</th><th class="num">Stop</th><th class="num">Hedef</th><th class="num">Duyarlılık</th></tr></thead><tbody>`;
-  list.forEach((s) => {
-    const k = s.symbol;
-    h += `<tr class="row" data-s="${esc(k)}" tabindex="0" role="button" aria-expanded="${openRow === k}"><td><strong>${esc(k)}</strong></td><td>${esc(s.asset_type)}</td><td>${chip(s.decision_code)}</td>`
-      + `<td class="num">${num(s.score, 1)}</td><td class="num">${num(s.close)}</td><td class="num">${num(s.stop_loss)}</td><td class="num">${num(s.take_profit)}</td><td class="num ${cls(s.sentiment)}">${num(s.sentiment, 2)}</td></tr>`;
-    if (openRow === k) {
-      const rk = s.risk || {};
-      h += `<tr class="detail"><td colspan="8"><div class="cols">`
-        + `<div><strong>Gerekçe</strong><ul>${(s.reasons || []).map((r) => `<li>${esc(r)}</li>`).join("") || "<li>—</li>"}</ul></div>`
-        + `<div><strong>Kilit nedenleri</strong><ul>${(s.lock_reasons || []).map((r) => `<li>${esc(r)}</li>`).join("") || "<li>Yok</li>"}</ul></div>`
-        + `<div><strong>Risk planı</strong>${kv("Önerilen adet", esc(rk.shares ?? "—"))}${kv("Pozisyon", usd(rk.position_usd))}${kv("Kısmi kâr", num(rk.partial_tp))}${kv("ATR", num(rk.atr))}${kv("ADX", num(rk.adx_14, 1))}${kv("RSI", num(rk.rsi_14, 1))}${kv("Bilanço (gün)", esc(rk.days_to_earnings ?? "—"))}${kv("Haber şoku", rk.shock_active ? "var" : "yok")}</div>`
-        + `</div></td></tr>`;
-    }
-  });
-  $("sigTable").innerHTML = h + "</tbody>";
-  const toggle = (tr) => { openRow = openRow === tr.dataset.s ? null : tr.dataset.s; renderSignals(); };
-  $("sigTable").querySelectorAll("tr.row").forEach((tr) => { tr.onclick = () => toggle(tr); tr.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(tr); } }; });
-}
-
-function renderPortfolio(p) {
-  const c = p.capital || {};
-  let h = `<div class="grid" style="margin-bottom:8px">` + [
-    ["Etkin sermaye", usd(c.effective_capital)], ["Yatırılan", usd(c.invested_cost)], ["Nakit", usd(c.available_cash)],
-    ["Açık / azami", `${esc(c.open_positions)} / ${esc(c.max_positions)}`]
-  ].map(([k, v]) => `<div><div class="sub">${esc(k)}</div><div class="big" style="font-size:18px">${v}</div></div>`).join("") + `</div>`;
-  if (!p.positions || !p.positions.length) h += `<div class="sub">Açık pozisyon yok. Midas'ta alım yaparsan <code>python src/portfolio_cli.py buy …</code> veya API ile kaydet.</div>`;
-  else {
-    h += `<div class="tablewrap"><table><thead><tr><th>Sembol</th><th class="num">Adet</th><th class="num">Giriş</th><th class="num">Son</th><th class="num">K/Z</th><th class="num">Stop mesafesi</th><th>Bot önerisi</th></tr></thead><tbody>`
-      + p.positions.map((x) => `<tr><td><strong>${esc(x.symbol)}</strong></td><td class="num">${num(x.shares, 2)}</td><td class="num">${num(x.entry_price)}</td><td class="num">${num(x.last_close)}</td>`
-        + `<td class="num ${cls(x.unrealized_pnl)}">${usd(x.unrealized_pnl)} (${pct(x.unrealized_pnl_pct)})</td><td class="num">${pct(x.stop_distance_pct)}</td>`
-        + `<td>${x.advice ? chip(x.advice.decision_code) : '<span class="sub">rapor yok</span>'}</td></tr>`).join("") + `</tbody></table></div>`;
-  }
-  $("portfolio").innerHTML = h;
-}
-
-function renderForward(f) {
-  const rows = f.by_decision_code || [];
-  if (!rows.length) { $("fwd").innerHTML = `<div class="sub">Henüz veri yok.</div>`; return; }
-  $("fwd").innerHTML = `<table><thead><tr><th>Karar</th><th class="num">Sinyal</th><th class="num">5g dolu</th><th class="num">5g ort.</th><th class="num">5g isabet</th><th class="num">10g dolu</th><th class="num">10g ort.</th></tr></thead><tbody>`
-    + rows.map((r) => `<tr><td>${chip(r.decision_code)}</td><td class="num">${r.signals}</td><td class="num">${r.evaluated_5d}</td><td class="num ${cls(r.avg_5d_pct)}">${pct(r.avg_5d_pct)}</td><td class="num">${r.hit_rate_5d == null ? "—" : num(r.hit_rate_5d * 100, 0) + "%"}</td><td class="num">${r.evaluated_10d}</td><td class="num ${cls(r.avg_10d_pct)}">${pct(r.avg_10d_pct)}</td></tr>`).join("")
-    + `</tbody></table><div class="note">Dolu sayısı 20'nin altındaysa sonuçlar istatistiksel olarak anlamsızdır; yön göstermez.</div>`;
-}
-
-function renderEquity(s) {
-  const pts = (s.series || []).filter((x) => x.mtm_equity != null);
-  if (pts.length < 2) { $("equity").innerHTML = `<div class="sub">Grafik için en az 2 günlük kayıt gerekir (şu an ${pts.length}).</div>`; return; }
-  const W = 560, H = 190, P = {l: 48, r: 10, t: 10, b: 22};
-  const ys = pts.map((p) => p.mtm_equity), min = Math.min(...ys), max = Math.max(...ys), span = (max - min) || 1;
-  const x = (i) => P.l + (i / (pts.length - 1)) * (W - P.l - P.r), y = (v) => P.t + (1 - (v - min) / span) * (H - P.t - P.b);
-  const d = pts.map((p, i) => (i ? "L" : "M") + x(i).toFixed(1) + " " + y(p.mtm_equity).toFixed(1)).join(" ");
-  $("equity").innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Sermaye eğrisi">`
-    + `<line x1="${P.l}" x2="${W - P.r}" y1="${y(min)}" y2="${y(min)}" stroke="var(--line)"/><line x1="${P.l}" x2="${W - P.r}" y1="${y(max)}" y2="${y(max)}" stroke="var(--line)"/>`
-    + `<text x="4" y="${y(max) + 4}">${esc(num(max, 0))}</text><text x="4" y="${y(min) + 4}">${esc(num(min, 0))}</text>`
-    + `<text x="${P.l}" y="${H - 4}">${esc(pts[0].date)}</text><text x="${W - P.r}" y="${H - 4}" text-anchor="end">${esc(pts[pts.length - 1].date)}</text>`
-    + `<path d="${d}" fill="none" stroke="var(--blue)" stroke-width="2"/></svg>`;
-}
-
-async function loadAll(quiet) {
+async function loadAll() {
   try {
-    const [st, sg, pf, fw, eq] = await Promise.all([api("/status"), api("/signals/latest"), api("/portfolio"), api("/forward-test"), api("/equity?days=365")]);
+    const [st, sg, pf, fw, eq, wl, brk, brkOrd, tr] = await Promise.all([
+      api("/status"), api("/signals/latest"), api("/portfolio"), api("/forward-test"), api("/equity?days=365"), api("/watchlist"),
+      api("/broker/status").catch(() => null), api("/broker/orders?limit=20").catch(() => null), api("/trades?limit=30").catch(() => null)
+    ]);
     signals = sg.signals || [];
+    Object.keys(chartCache).forEach((k) => delete chartCache[k]);
     $("login").classList.add("hidden"); $("app").classList.remove("hidden");
     const dh = st.data_health;
     const rw = (st.data && st.data.report_warnings) || [];
-    $("banner").innerHTML = (dh && dh.status !== "ok" ? `<div class="banner ${dh.status === "stale" ? "c-red" : "c-amber"}">Veri uyarısı: ${esc(dh.message)}</div>` : "")
-      + rw.map((w) => `<div class="banner c-amber">Rapor uyarısı: ${esc(w)}</div>`).join("");
-    renderTop(st); renderFilters(); renderSignals(); renderPortfolio(pf); renderForward(fw); renderEquity(eq);
-    $("updated").textContent = "Güncellendi: " + new Date().toLocaleTimeString("tr-TR");
+    $("banner").innerHTML = (dh && dh.status !== "ok" ? `<div class="banner ${dh.status === "stale" ? "c-red" : "c-amber"}"><strong>Veri uyarısı:</strong> ${esc(dh.message)}</div>` : "")
+      + rw.map((w) => `<div class="banner c-amber"><strong>Uyarı:</strong> ${esc(w)}</div>`).join("");
+    renderBroker(brk, brkOrd);
+    renderHeaderAndKpis(st, pf, brk);
+    renderActionBanner();
+    renderFilters();
+    renderSignals();
+    renderPortfolio(pf);
+    renderWatchlist(wl);
+    renderForward(fw);
+    renderEquity(eq);
+    renderTrades(tr);
+    if (openRow) ensureChartLoaded(openRow);
+    $("updated").textContent = new Date().toLocaleTimeString("tr-TR", {hour: "2-digit", minute: "2-digit", second: "2-digit"});
   } catch (e) {
     if (e instanceof AuthError) { showLogin(e.message); return; }
     $("app").classList.remove("hidden"); $("login").classList.add("hidden");
@@ -271,13 +938,101 @@ async function loadAll(quiet) {
   }
 }
 
+// Event Wiring
+document.querySelectorAll(".tab-btn").forEach((b) => b.onclick = () => switchTab(b.dataset.tab));
+$("sigSearch").oninput = (e) => { searchQ = e.target.value; renderSignals(); };
+$("sigSort").onchange = (e) => { sortBy = e.target.value; renderSignals(); };
+$("runBtn").onclick = runPipeline;
+$("refreshBtn").onclick = () => loadAll();
+const ICON_SUN = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>`;
+const ICON_MOON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
+function syncThemeIcon() {
+  const isLight = document.documentElement.getAttribute("data-theme") === "light";
+  $("themeBtn").innerHTML = isLight ? ICON_MOON : ICON_SUN;
+  $("themeBtn").title = isLight ? "Koyu temaya geç" : "Açık temaya geç";
+}
+syncThemeIcon();
+$("themeBtn").onclick = () => {
+  const next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
+  document.documentElement.setAttribute("data-theme", next);
+  try { localStorage.setItem(LS_THEME, next); } catch (e) {}
+  syncThemeIcon();
+};
+$("toggleManualBuy").onclick = () => $("buyForm").classList.toggle("hidden");
+
+$("brokerOrderForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const sym = $("boSym").value.trim().toUpperCase();
+  const side = $("boSide").value;
+  const notional = $("boNotional").value ? Number($("boNotional").value) : null;
+  const qty = $("boQty").value ? Number($("boQty").value) : null;
+  const stop_loss = $("boStop").value ? Number($("boStop").value) : null;
+  const body = {symbol: sym, side};
+  if (side === "buy") {
+    if (notional) body.notional = notional;
+    else if (qty) body.qty = qty;
+    if (stop_loss) body.stop_loss = stop_loss;
+  } else {
+    if (qty) body.qty = qty; else body.close_all = true;
+  }
+  try {
+    const res = await api("/broker/order", {method: "POST", body: JSON.stringify(body)});
+    toast(`${sym} ${side.toUpperCase()} emri Alpaca'ya iletildi (${res.status || "ok"}).`);
+    $("brokerOrderForm").reset();
+    loadAll();
+  } catch (err) { toast("Emir hatası: " + err.message, "err"); }
+};
+
+$("buyForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const sym = $("buySym").value.trim().toUpperCase();
+  const body = {shares: Number($("buyShares").value), entry_price: Number($("buyPrice").value)};
+  if ($("buyDate").value) body.entry_date = $("buyDate").value;
+  try {
+    await api(`/portfolio/positions?symbol=${encodeURIComponent(sym)}`, {method: "POST", body: JSON.stringify(body)});
+    toast(`${sym} yerel portföye kaydedildi.`);
+    $("buyForm").reset();
+    loadAll();
+  } catch (err) { toast("Kayıt hatası: " + err.message, "err"); }
+};
+
+$("wlForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const sym = $("wlSym").value.trim().toUpperCase();
+  const atype = $("wlType").value || null;
+  try {
+    const res = await api("/watchlist", {method: "POST", body: JSON.stringify({symbol: sym, asset_type: atype})});
+    toast(`${res.symbol} (${res.asset_type}) izleme listesine eklendi.`);
+    $("wlForm").reset();
+    loadAll();
+  } catch (err) { toast("Watchlist hatası: " + err.message, "err"); }
+};
+
+async function runRag(q, sym) {
+  $("ragOut").innerHTML = `<div class="muted">Haberler ve teknik veriler taranıyor…</div>`;
+  try {
+    const res = await api("/rag/query", {method: "POST", body: JSON.stringify({question: q, symbol: sym || null, top_k: 5})});
+    const newsHtml = (res.news || []).length
+      ? res.news.map((n) => `<div class="news-item"><div><strong class="mono">[${esc(n.symbol)}]</strong> ${esc(n.title)}<div class="muted">${esc(fmtDT(n.published_at))}</div></div><span class="chip c-blue mono">%${num((n.similarity || 0) * 100, 0)}</span></div>`).join("")
+      : `<div class="muted">Eşleşen haber bulunamadı.</div>`;
+    $("ragOut").innerHTML = `<div class="subcard" style="margin-bottom:10px"><h4>Yol Gösterici Özet</h4><div style="font-size:13px">${esc(res.guidance || "—")}</div></div>` + newsHtml;
+  } catch (err) { $("ragOut").innerHTML = `<div class="sub down">Sorgu hatası: ${esc(err.message)}</div>`; }
+}
+
+$("ragForm").onsubmit = (e) => {
+  e.preventDefault();
+  runRag($("ragQ").value.trim(), $("ragSym").value.trim().toUpperCase());
+};
+document.querySelectorAll(".prompts button").forEach((b) => {
+  b.onclick = () => { $("ragQ").value = b.dataset.q; $("ragSym").value = b.dataset.s; runRag(b.dataset.q, b.dataset.s); };
+});
+
 $("keyBtn").onclick = () => {
   KEY = $("keyInput").value.trim(); if (!KEY) return;
   try { localStorage.setItem(LS, KEY); } catch (e) {}
   loadAll();
 };
 $("keyInput").onkeydown = (e) => { if (e.key === "Enter") $("keyBtn").click(); };
-$("refreshBtn").onclick = () => loadAll();
 $("logoutBtn").onclick = () => { try { localStorage.removeItem(LS); } catch (e) {} KEY = ""; $("keyInput").value = ""; showLogin(""); };
 
 if (KEY) loadAll(); else showLogin("");
