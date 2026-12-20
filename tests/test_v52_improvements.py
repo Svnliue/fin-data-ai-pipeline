@@ -88,7 +88,8 @@ def test_run_analysis_preserves_actual_available_cash(monkeypatch):
     monkeypatch.setattr(signal_engine, "load_daily_realized_pnl", lambda: 0.0)
     monkeypatch.setattr(signal_engine, "load_prices_df", lambda: pl.DataFrame({"symbol": ["QQQ"], "price_date": [date(2026, 12, 10)], "close": [500.0]}))
     monkeypatch.setattr(signal_engine, "get_benchmark_metrics", lambda df: (True, 500.0, 480.0, 0.03))
-    monkeypatch.setattr(signal_engine, "compute_finbert_sentiment", lambda syms: {s: (0.0, 0.0, 0) for s in syms})
+    seen_sent_syms = []
+    monkeypatch.setattr(signal_engine, "compute_finbert_sentiment", lambda syms: seen_sent_syms.extend(syms) or {s: (0.25 if s == "QQQ" else 0.0, 0.0, 0) for s in syms})
     monkeypatch.setattr(signal_engine, "get_days_to_earnings", lambda sym, atype: None)
 
     tech_rows = pl.DataFrame([
@@ -98,6 +99,8 @@ def test_run_analysis_preserves_actual_available_cash(monkeypatch):
     monkeypatch.setattr(signal_engine, "compute_technical_and_risk", lambda df, syms, qqq_ret: tech_rows)
 
     rep = signal_engine.run_analysis(persist=False, check_stale=False)
+    assert "QQQ" in seen_sent_syms
+    assert rep["macro"]["sentiment"] == 0.25
     assert rep["capital"]["available_cash"] == signal_engine.PORTFOLIO_CAPITAL
     assert rep["capital"]["projected_cash_after_signals"] < signal_engine.PORTFOLIO_CAPITAL
 
