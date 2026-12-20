@@ -45,13 +45,14 @@ Yerel çalışan FastAPI REST API, 4 sekmeli koyu/açık web kontrol masası ve 
   - `signal_context` (`RADAR` / `PORTFOLIO`) ayrımı sayesinde aynı gün alım yapıldığında `RADAR BUY` ileri-test kaydı ezilmez.
   - Her sinyal önceki seanslarla kıyaslanır (`YENİ AL`, `DEVAM EDEN AL (X. gün)`, skor trendi) ve en etkili FinBERT haber başlıkları sinyal detayına eklenir.
   - İleri test artık 5g/10g getirinin yanında **QQQ üzeri göreceli getiriyi (`alpha`)** ve **önce `TP1` mi `SL` mi** vurulduğunu ölçer.
-  - Farklı URL’lerden gelen kopya haber başlıkları elenir; `QQQ` makro haberleri de takip edilir.
+  - Farklı URL’lerden gelen kopya haber başlıkları elenir; `QQQ` makro haberleri de FinBERT ile skorlanıp makro duyarlılık (`macro.sentiment`) olarak rapora eklenir.
 - **Çeşitlendirilmiş İzleme Listesi (`migrations/006_diversified_watchlist.sql`):**
   - Teknoloji ağırlığını dengelemek için finans (`JPM`, `XLF`), sağlık (`LLY`, `XLV`), sanayi (`CAT`, `XLI`), temel tüketim (`COST`, `XLP`), ABD devlet tahvili (`IEF`) ve gümüş (`SLV`) eklendi.
 - **Ortak NYSE Takvimi, Portföy Uyumu ve 4 Sekmeli Web Kontrol Masası:**
   - `src/market_calendar.py` tatil ve erken kapanış (`13:15 ET`) kontrolünü zamanlayıcı, fiyat çekici ve API veri sağlığı arasında paylaşır.
   - `portfolio_cli.py` artık canlı motorla aynı **Wilder RMA ATR** hesabını, grup limitini ve çift yönlü komisyon kesintisini kullanır.
   - Web paneli (`src/api/static/index.html`) 4 sekmeye (**Sinyaller**, **Portföy & Alpaca**, **İzleme Listesi & RAG**, **Performans & Defter**) ayrıldı; 90 günlük SVG fiyat/SMA/SL/TP grafiği, TR saat gösterimi, koyu/açık tema geçişi, hızlı Alpaca sanal emir formu ve deterministik Türkçe RAG özetleyici eklendi.
+  - `Dockerfile` sadece **CPU-only PyTorch** kurar; gereksiz CUDA/GPU katmanları olmadan hafif ve hızlı imaj üretir.
 
 ## Temel Mimari Katmanlar
 

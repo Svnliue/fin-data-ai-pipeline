@@ -1240,8 +1240,9 @@ def run_analysis(persist: bool = True, check_stale: bool | None = None) -> dict:
     qqq_last_date = qqq_rows["price_date"].max() if not qqq_rows.is_empty() else None
     is_macro_bull, qqq_close, qqq_sma200, qqq_ret_20d = get_benchmark_metrics(prices_df)
     tech_df = compute_technical_and_risk(prices_df, all_symbols, qqq_ret_20d)
-    sentiment_map = compute_finbert_sentiment(all_symbols)
-    news_headlines_map = load_recent_news_headlines(list(set(all_symbols) | {BENCHMARK_SYMBOL})) if persist else {}
+    sentiment_symbols = sorted(set(all_symbols) | {BENCHMARK_SYMBOL})
+    sentiment_map = compute_finbert_sentiment(sentiment_symbols)
+    news_headlines_map = load_recent_news_headlines(sentiment_symbols) if persist else {}
     recent_history_map = load_recent_signal_history(all_symbols) if persist else {}
     rows_by_sym = {r["symbol"]: r for r in tech_df.iter_rows(named=True)}
 
@@ -1454,6 +1455,7 @@ def run_analysis(persist: bool = True, check_stale: bool | None = None) -> dict:
             "is_bull": is_macro_bull,
             "close": qqq_close,
             "sma_200": qqq_sma200,
+            "sentiment": sentiment_map.get(BENCHMARK_SYMBOL, (0.0, 0.0, 0))[0],
             "headlines": news_headlines_map.get(BENCHMARK_SYMBOL, []),
         },
         "capital": {
